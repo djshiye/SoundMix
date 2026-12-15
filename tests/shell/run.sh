@@ -57,6 +57,7 @@ for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.1; done
 if command -v pulseaudio > /dev/null; then
     pulseaudio -n --daemonize=no --exit-idle-time=-1 --log-target=file:"$work/pulse.log" \
         --load="module-null-sink sink_name=speakers sink_properties=device.description=Speakers" \
+        --load="module-null-source source_name=microphone description=Microphone" \
         --load=module-native-protocol-unix &
     pids+=($!)
 fi
@@ -76,7 +77,8 @@ if [ -n "${SOUNDMIX_TEST_RTL:-}" ]; then
     export CLUTTER_TEXT_DIRECTION=rtl
 fi
 
-gnome-shell --headless --virtual-monitor "${SOUNDMIX_TEST_MODE:-1280x800}" \
+# No Xwayland: nothing here needs X11, and it would leave lock files in /tmp.
+gnome-shell --headless --no-x11 --virtual-monitor "${SOUNDMIX_TEST_MODE:-1280x800}" \
     > "$work/shell.log" 2>&1 &
 shell=$!
 pids+=("$shell")

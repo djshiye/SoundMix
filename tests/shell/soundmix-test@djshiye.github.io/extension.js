@@ -463,6 +463,55 @@ async function testWithoutEngine(t) {
     await t.closePopup();
 }
 
+// The engine's meters listen to the speakers. That must not light GNOME's
+// microphone icon, and a real recording still must.
+async function testMicrophoneIcon(t) {
+    if (!GLib.find_program_in_path('parec')) {
+        t.lines.push('ok - microphone icon # SKIP parec is not installed');
+        return;
+    }
+    const micIcon = Main.panel.statusArea.quickSettings._volumeInput;
+    const record = (...args) => Gio.Subprocess.new(['parec', ...args],
+        Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE);
+    const settle = () => sleep(1200);
+
+    t.check('microphone icon is off when nothing records', micIcon.visible, false);
+
+    const meter = record('--device=speakers.monitor', '--client-name=SoundMix',
+        '--stream-name=Peak detect', '--property=application.id=io.github.djshiye.SoundMix');
+    await settle();
+    t.check('the engine\'s level meter does not light the microphone icon',
+        micIcon.visible, false);
+
+    Main.extensionManager.disableExtension(TARGET);
+    await settle();
+    t.lines.push(`# without the extension, this shell shows the icon for a meter: ${micIcon.visible}`);
+    Main.extensionManager.enableExtension(TARGET);
+    await until(() => !!t.indicator);
+    await settle();
+    t.check('still off after the extension is turned off and on again',
+        micIcon.visible, false);
+
+    const recorder = record('--device=microphone');
+    await settle();
+    t.check('a real recording lights the microphone icon, meter or not',
+        micIcon.visible, true);
+    recorder.force_exit();
+    await settle();
+    t.check('and the icon goes off when that recording ends', micIcon.visible, false);
+
+    const impostor = record('--device=microphone', '--client-name=SoundMix',
+        '--stream-name=Something else',
+        '--property=application.id=io.github.djshiye.SoundMix');
+    await settle();
+    t.check('a stream that only borrows the engine\'s app id still lights it',
+        micIcon.visible, true);
+    impostor.force_exit();
+    meter.force_exit();
+    await settle();
+    t.check('everything stopped: icon off', micIcon.visible, false);
+}
+
 async function testSettings(t) {
     const settings = t.indicator._settings;
     await t.leaveOverview();
@@ -538,7 +587,7 @@ async function takeShots(t) {
 }
 
 const SUITES = [testPointer, testKeyboard, testTopBarIcon, testEngineStates, testLongList,
-    testAccessibility, testWithoutEngine, testSettings, testLifecycle];
+    testAccessibility, testWithoutEngine, testMicrophoneIcon, testSettings, testLifecycle];
 
 // Disabling the extension under test makes the shell restart every extension
 // loaded after it, this one included. The checks must still run only once.
