@@ -12,11 +12,19 @@ RestartSec=2
 
 # Least privilege. The engine needs two local sockets (the session bus and
 # the audio server) and read access to desktop entries. Nothing else.
+# The daemon confines its own filesystem access with Landlock at startup.
+# ProtectSystem, ProtectHome, PrivateTmp and friends are not used: in a user
+# unit they need user namespaces, which Ubuntu restricts through AppArmor.
 NoNewPrivileges=yes
 RestrictAddressFamilies=AF_UNIX
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
+# The three calls the daemon's own Landlock sandbox is made of.
+SystemCallFilter=landlock_create_ruleset landlock_add_rule landlock_restrict_self
+# A call outside the list fails with "not permitted" instead of killing the
+# daemon, so a future C library that tries a newer call first still works.
+SystemCallErrorNumber=EPERM
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 RestrictRealtime=yes

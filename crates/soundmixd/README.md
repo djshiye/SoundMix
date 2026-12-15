@@ -55,6 +55,7 @@ not give you:
 |---|---|
 | `src/model.rs` | Data types and pure logic (volume maths, app identity). No I/O. |
 | `src/desktop.rs` | Read-only index of desktop entries, for names and icons. |
+| `src/sandbox.rs` | Landlock filesystem sandbox, entered before any thread starts. |
 | `src/pulse/conn.rs` | Async client for the audio protocol. |
 | `src/engine.rs` | The state machine. |
 | `src/dbus.rs` | Argument validation and the D-Bus interface. |
@@ -74,6 +75,20 @@ not give you:
   characters and length capped before it reaches a UI.
 - The systemd unit (`data/systemd/soundmixd.service`) adds a seccomp filter,
   `NoNewPrivileges`, `RestrictAddressFamilies=AF_UNIX` and a 64 MB memory cap.
+- The daemon sandboxes itself with Landlock (`src/sandbox.rs`) before it
+  starts any thread. It can then read only the application directories it
+  scans (and where their symlinks point), the audio server's cookie and the
+  machine id. It can write, create and execute nothing, open no TCP or UDP
+  ports and signal no other process. On Linux 7.1 and later it can also
+  connect only to the audio server's socket directory and the session bus.
+  This needs no privileges, so it works in a user unit on any distribution.
+  The log says how much of it the kernel enforces.
+
+  Its limits: it is best effort, so a kernel without Landlock runs the daemon
+  unconfined, and an older kernel enforces only what it knows. An application
+  directory that does not exist when the daemon starts stays unreadable until
+  the next start. Landlock does not restrict `stat` and other metadata calls,
+  so the daemon can still see that files exist, just not read them.
 
 ## Cost
 

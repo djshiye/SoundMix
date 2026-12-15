@@ -105,5 +105,7 @@ check "StreamRemoved was signalled" 'StreamRemoved' "$signals"
 check "the daemon logged no warnings" '^0$' "$(grep -ci 'warn\|error\|panic' "$WORK/daemon.log" || true)"
 
 echo
+# Informational: the kernel decides how much of the sandbox it can enforce.
+echo "$(grep -o 'filesystem sandbox: .*' "$WORK/daemon.log" || echo 'filesystem sandbox: not reported')"
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

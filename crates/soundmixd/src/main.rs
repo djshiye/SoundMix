@@ -9,6 +9,7 @@ mod desktop;
 mod engine;
 mod model;
 mod pulse;
+mod sandbox;
 
 use std::process::ExitCode;
 
@@ -52,6 +53,15 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .without_time() // the journal adds its own timestamps
         .init();
+
+    // Confine the filesystem now, while the main thread is the only thread.
+    // Landlock restricts the calling thread and the threads it creates
+    // afterwards, never threads that already exist. The runtime below and
+    // its blocking pool (desktop scan, cookie reads) are created from this
+    // thread later, so they all inherit the restriction. Building the runtime
+    // first would leave any thread it had started unconfined.
+    let sandbox = sandbox::enter();
+    tracing::info!("filesystem sandbox: {sandbox}");
 
     // One thread is plenty: the daemon only reacts to events.
     let runtime = match tokio::runtime::Builder::new_current_thread()

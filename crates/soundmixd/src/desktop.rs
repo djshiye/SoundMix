@@ -15,7 +15,9 @@ use crate::model::{AppHints, DesktopMatch, clean_text};
 
 const MAX_FILE_BYTES: u64 = 64 * 1024;
 const MAX_ENTRIES: usize = 4096;
-const MAX_DEPTH: usize = 2;
+/// How deep below an application directory the scan goes. The sandbox
+/// follows symlinks to the same depth.
+pub(crate) const MAX_DEPTH: usize = 2;
 
 /// An immutable snapshot of the installed desktop entries. Looking things up
 /// never touches the disk; [`DesktopIndex::scan`] does, and is meant to run
@@ -134,7 +136,9 @@ fn desktop_id(root: &Path, path: &Path) -> Option<String> {
     (!id.is_empty()).then_some(id)
 }
 
-fn application_dirs() -> Vec<PathBuf> {
+/// The directories [`DesktopIndex::scan`] reads, most important first. The
+/// sandbox grants read access to exactly these (see `sandbox.rs`).
+pub(crate) fn application_dirs() -> Vec<PathBuf> {
     let home = env::var_os("HOME").map(PathBuf::from);
     let data_home = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
