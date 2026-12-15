@@ -48,9 +48,13 @@ const RESCAN_INTERVAL: Duration = Duration::from_secs(30);
 /// samples, so at 30 Hz a meter could take seconds to come alive. At 480 Hz
 /// it starts within a tenth of a second and still costs 2 kB/s per stream.
 const METER_SAMPLE_RATE: u32 = 480;
-/// Peak samples per packet: one packet per `Levels` period, so a metered
-/// stream wakes the engine about 30 times a second, not 480.
-const METER_FRAGMENT_BYTES: u32 = 4 * (METER_SAMPLE_RATE / LEVELS_PER_SECOND);
+/// Bytes per meter packet: four peak samples. Measured on PipeWire with ten
+/// apps playing: one sample per packet wakes the engine 500 times a second;
+/// sixteen samples (one packet per `Levels` period) wakes it 130 times but
+/// some meters then take up to four seconds to start. Four samples start
+/// every meter within a quarter of a second at 280 wake-ups a second, about
+/// 1 % of one core.
+const METER_FRAGMENT_BYTES: u32 = 16;
 /// Rounded up, so the ceiling is never exceeded.
 const LEVELS_INTERVAL: Duration =
     Duration::from_micros(1_000_000_u64.div_ceil(LEVELS_PER_SECOND as u64));
@@ -1132,7 +1136,7 @@ mod tests {
         let params = meter_params(9, Some(3));
         assert!(params.flags.peak_detect);
         assert_eq!(params.sample_spec.channels, 1);
-        assert_eq!(params.buffer_attr.fragment_size, 64);
+        assert_eq!(params.buffer_attr.fragment_size, 16);
         assert_eq!(params.direct_on_input_index, Some(3));
     }
 }
