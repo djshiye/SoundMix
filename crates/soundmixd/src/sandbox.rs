@@ -839,11 +839,83 @@ mod tests {
         match outcome {
             Ok((status, abi)) => println!("sandbox enforced, Landlock ABI {abi}: {status}"),
             Err(status) => {
-                println!("SKIPPED: kernel does not enforce Landlock ({status})");
+                not_enforced(&status);
                 return;
             }
         }
         // The test thread itself is untouched.
         assert!(fs::File::open("/etc/passwd").is_ok());
+    }
+
+    /// A kernel without Landlock cannot run these tests. That is a skip on a
+    /// developer's machine, and a failure where the kernel is known to have
+    /// it (CI sets `EXPECT_SANDBOX=1`), so a sandbox that silently stopped
+    /// working cannot pass.
+    fn not_enforced(status: &Status) {
+        assert!(
+            std::env::var_os("EXPECT_SANDBOX").is_none(),
+            "EXPECT_SANDBOX is set, but the sandbox is {status}"
+        );
+        println!("SKIPPED: kernel does not enforce Landlock ({status})");
+    }
+
+    const PROBE_ENV: &str = "SOUNDMIX_SANDBOX_PROBE";
+    const PROBE_UNCONFINED: i32 = 3;
+
+    /// The independent check: a separate process enters the sandbox exactly
+    /// as the daemon does (`enter()`, with the plan built from the real
+    /// environment), and the verdict comes from what the kernel then refuses,
+    /// not from what the daemon says about itself.
+    #[test]
+    fn a_process_in_the_real_sandbox_cannot_reach_outside_it() {
+        let t = TempDir::new();
+        let outside = t.file("outside.txt");
+        let me = std::env::current_exe().unwrap();
+        let child = std::process::Command::new(me)
+            .args(["--exact", "sandbox::tests::probe_child", "--nocapture"])
+            .args(["--test-threads", "1"])
+            .env(PROBE_ENV, &outside)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        if child.status.code() == Some(PROBE_UNCONFINED) {
+            not_enforced(&Status::Unconfined(said.trim().to_owned()));
+            return;
+        }
+        assert!(
+            child.status.success(),
+            "the sandboxed process reached something it should not:\n{said}\n{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        assert!(said.contains("probe passed"), "the probe did not run: {said}");
+        // The file was there to be read all along: this process still can.
+        assert!(fs::read_to_string(&outside).is_ok());
+    }
+
+    /// The other half of the test above. It does nothing in a normal test
+    /// run; started by that test, it confines itself and tries the doors.
+    #[test]
+    fn probe_child() {
+        let Some(outside) = std::env::var_os(PROBE_ENV).map(PathBuf::from) else {
+            return;
+        };
+        assert!(fs::read_to_string(&outside).is_ok(), "readable before");
+        let status = enter();
+        if let Status::Unconfined(why) = &status {
+            println!("{why}");
+            std::process::exit(PROBE_UNCONFINED);
+        }
+        // A file of the user's that the daemon has no business with.
+        denied(fs::read_to_string(&outside), "a file outside the sandbox");
+        denied(fs::File::open("/etc/passwd"), "/etc/passwd");
+        denied(fs::read_dir("/"), "listing /");
+        denied(fs::read_dir(outside.parent().unwrap()), "listing a temp dir");
+        denied(fs::File::create(outside.with_extension("new")), "creating a file");
+        // No program can be started from inside.
+        denied(
+            std::process::Command::new("/bin/true").status(),
+            "starting a program",
+        );
+        println!("probe passed: {status}");
     }
 }

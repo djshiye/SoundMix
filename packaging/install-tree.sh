@@ -17,7 +17,7 @@ uuid=soundmix@djshiye.github.io
 
 # The audio engine and the mixer window.
 install -Dm755 "$src/target/release/soundmixd" "$dest/usr/bin/soundmixd"
-install -Dm755 "$src/mixer/target/release/soundmix-mixer" "$dest/usr/bin/soundmix-mixer"
+install -Dm755 "$src/target/release/soundmix-mixer" "$dest/usr/bin/soundmix-mixer"
 
 # The engine starts on demand: D-Bus starts it through the systemd user unit the first
 # time the top-bar menu or the mixer asks for it. Nothing is enabled at boot.

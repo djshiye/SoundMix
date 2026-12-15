@@ -1,8 +1,9 @@
-# What `cargo deny check` enforces on every crate the engine is built from.
+# What `cargo deny check` enforces on every crate the engine and the mixer window are
+# built from (one workspace, one Cargo.lock).
 # CI runs it on each pull request (.github/workflows/ci.yml).
 
 [graph]
-# The engine only ships for Linux on x86_64.
+# SoundMix only ships for Linux on x86_64.
 targets = ["x86_64-unknown-linux-gnu"]
 all-features = true
 
@@ -14,20 +15,22 @@ yanked = "deny"
 
 [licenses]
 version = 2
-# Only licences that allow shipping the engine under Apache-2.0.
-allow = ["Apache-2.0", "MIT", "BSD-3-Clause", "Unicode-3.0", "Zlib"]
+# Only licences that allow shipping SoundMix under Apache-2.0.
+allow = ["Apache-2.0", "MIT", "Unicode-3.0", "Zlib"]
 confidence-threshold = 0.93
 
 [bans]
-# No C libraries and no crate that builds or links one.
+# The engine uses no C libraries and no crate that builds or links one. The mixer
+# window talks to Qt, which is C++, so the Qt bridge crates (and only they) may use the
+# C++ compiler crate. Anything else that pulls it in fails the check.
 multiple-versions = "warn"
 wildcards = "deny"
 deny = [
-    { crate = "libpulse-sys", reason = "the engine speaks the protocol in pure Rust" },
-    { crate = "pipewire-sys", reason = "the engine speaks the protocol in pure Rust" },
-    { crate = "openssl-sys", reason = "the engine has no network code" },
-    { crate = "cc", reason = "nothing in the engine compiles C" },
-    { crate = "bindgen", reason = "nothing in the engine binds C" },
+    { crate = "libpulse-sys", reason = "the audio protocol is spoken in pure Rust" },
+    { crate = "pipewire-sys", reason = "the audio protocol is spoken in pure Rust" },
+    { crate = "openssl-sys", reason = "SoundMix has no network code" },
+    { crate = "cc", reason = "only the mixer's Qt bridge compiles C++", wrappers = ["cxx", "cxx-qt-build", "link-cplusplus", "qt-build-utils"] },
+    { crate = "bindgen", reason = "nothing in SoundMix generates C bindings" },
 ]
 
 [sources]

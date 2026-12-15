@@ -43,7 +43,7 @@ jobs:
       contents: read
     steps:
       - name: Tools
-        run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates python3 cargo g++ qt6-base-dev qt6-declarative-dev qt6-declarative-private-dev libglib2.0-bin dpkg-dev >/dev/null
+        run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates python3 cargo g++ qt6-base-dev qt6-declarative-dev libglib2.0-bin dpkg-dev >/dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false

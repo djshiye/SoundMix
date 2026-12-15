@@ -1,8 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/soundmixd"]
-# The Qt mixer window has its own lockfile and needs Qt to build.
-exclude = ["mixer"]
+members = ["crates/soundmixd", "mixer"]
+# One workspace, so both programs share one Cargo.lock (one set of pinned and audited
+# crates) and one release profile. A plain `cargo build` or `cargo test` covers the
+# engine only, which needs nothing but Rust. The mixer window needs Qt 6 and a C++
+# compiler: add `-p soundmix-mixer`, or `--workspace` for both (packaging/build.sh).
+default-members = ["crates/soundmixd"]
 
 [workspace.package]
 version = "0.1.0"

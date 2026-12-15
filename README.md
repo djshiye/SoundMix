@@ -9,11 +9,11 @@
 See every app that is making sound. Drag a slider. Done.<br>
 No more digging through Settings.
 
-<img src="docs/screenshots/popup-dark.png" width="400" alt="The SoundMix popup open from the top bar in dark style: one row per app with a slider, a mute button and a live level meter">
+<img src="docs/screenshots/popup-dark.png" width="400" alt="The SoundMix popup open from the top bar on GNOME 51, dark style: the output and one row per app, each with a slider, a mute button and a live level meter">
 <img src="docs/screenshots/popup-light.png" width="400" alt="The same popup in light style">
 
 Made for **GNOME 51** on **Fedora 45**, **Ubuntu 26.10** and **Arch Linux**.<br>
-Works with **PipeWire** and **PulseAudio**.
+Works with **PipeWire** and **PulseAudio** ([one small difference](#if-something-is-off)).
 
 </div>
 
@@ -21,6 +21,8 @@ Works with **PipeWire** and **PulseAudio**.
 
 One line for your Linux. Paste it into a terminal, then log out and back in: the SoundMix icon is in the top bar.
 From then on your normal system update brings every new version.
+
+SoundMix is installed for everyone who uses this PC. It switches itself on once, at each person's next login. Whoever switches it off in the Extensions app keeps it off.
 
 > [!NOTE]
 > The first release is being prepared. Until it is published, these commands stop with "not found" and change nothing.
@@ -103,6 +105,7 @@ Your volumes are kept by the audio server itself, so nothing is lost and nothing
 - **The install stops over `gnome-shell`.** SoundMix needs GNOME 51. Fedora 44 and Ubuntu 26.04 have GNOME 50, so the package manager refuses and changes nothing. Check yours with `gnome-shell --version`.
 - **No icon in the top bar after installing.** Log out and back in once. Then check that it is on: `gnome-extensions enable soundmix@djshiye.github.io`.
 - **The popup says the engine stopped.** Press **Restart** in the popup. To see why it stopped: `journalctl --user -u soundmixd -b`.
+- **Level meters take a moment to start.** With PipeWire, which Fedora, Ubuntu and Arch use, they move at once. With PulseAudio the first movement can take about two seconds after the popup opens.
 - **Found a bug?** [Open an issue](https://github.com/djshiye/SoundMix/issues/new) and say which Linux and GNOME version you use.
 
 ## How it fits together

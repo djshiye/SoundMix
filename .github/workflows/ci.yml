@@ -82,7 +82,10 @@ jobs:
       - name: Lints (warnings are errors)
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Tests
-        run: cargo test --locked
+        # The runner's kernel has Landlock, so the sandbox tests may not skip: one of them
+        # confines a separate process the way the engine confines itself and checks what
+        # the kernel then refuses.
+        run: EXPECT_SANDBOX=1 cargo test --locked
       - name: Builds with the oldest Rust it promises (Cargo.toml rust-version)
         run: |
           msrv="$(awk -F'"' '/^rust-version/ { print $2; exit }' Cargo.toml)"

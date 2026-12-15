@@ -30,9 +30,8 @@ BuildRequires:  systemd-rpm-macros
 BuildRequires:  desktop-file-utils
 
 # The libraries the two programs link (the C library, Qt) are found by rpm itself. These
-# are the parts it cannot see: the QML modules the mixer loads when it runs (QtQuick,
-# Controls, Layouts, Shapes, Window, Templates, WorkerScript, Labs.Settings are all in
-# qt6-qtdeclarative), the GNOME Shell the extension runs in, an audio server that speaks
+# are the parts it cannot see: the QML modules the mixer loads when it runs (QtQuick with
+# Window, Layouts, QtCore and WorkerScript are all in qt6-qtdeclarative), the GNOME Shell the extension runs in, an audio server that speaks
 # the PulseAudio protocol (PipeWire's or PulseAudio itself) and the session bus.
 # GNOME 51 is the one supported GNOME (Fedora 45). Older ones stay out here; the
 # extension's metadata.json is what keeps it off a GNOME it was not tested with.
@@ -41,6 +40,8 @@ Requires:       (pipewire-pulseaudio or pulseaudio)
 Requires:       qt6-qtbase
 Requires:       qt6-qtdeclarative
 Requires:       dbus
+# Lets the mixer show app icons that only exist as SVG. Without it they show as a letter.
+Recommends:     qt6-qtsvg
 
 %description
 See every app that is making sound and set its volume or mute it, straight from the
@@ -52,9 +53,9 @@ and PulseAudio.
 
 %build
 # Cargo downloads the crates this build needs, so the build needs the network (the build
-# containers in CI have it). Every crate is pinned by the checksums in Cargo.lock (and in
-# mixer/Cargo.lock), and packaging/build.sh uses --locked, so cargo refuses a crate that
-# is not exactly the one recorded there. The downloads are kept in the build folder, not
+# containers in CI have it). Every crate is pinned by the checksums in Cargo.lock, and
+# packaging/build.sh uses --locked, so cargo refuses a crate that is not exactly the one
+# recorded there. The downloads are kept in the build folder, not
 # in the home folder of whoever builds.
 export CARGO_HOME="$PWD/.cargo-home"
 sh packaging/build.sh
