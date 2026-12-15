@@ -7,6 +7,7 @@
 //
 //   gjs -m tools/mock-engine.js            # API version 1
 //   gjs -m tools/mock-engine.js --api=2    # pretend to be an incompatible engine
+//   gjs -m tools/mock-engine.js --many     # a long list, to test scrolling
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -41,6 +42,13 @@ const streams = [
     {id: 43, app_key: 'org.gnome.Calls', app_name: 'Calls', icon_name: 'org.gnome.Calls', title: 'Team stand-up', volume: 1.0, muted: true, active: true},
     {id: 44, app_key: 'io.github.celluloid_player.Celluloid', app_name: 'Celluloid', icon_name: 'io.github.celluloid_player.Celluloid', title: 'Big Buck Bunny.mkv', volume: 0.46, muted: false, active: false},
 ];
+if (ARGV.includes('--many')) {
+    const names = ['Spotify', 'Firefox', 'Steam', 'Discord', 'VLC', 'Zoom', 'Podcasts', 'Telegram'];
+    names.forEach((name, i) => streams.push({
+        id: 100 + i, app_key: name.toLowerCase(), app_name: name, icon_name: name.toLowerCase(),
+        title: '', volume: 0.3 + 0.08 * i, muted: false, active: i % 3 !== 2,
+    }));
+}
 const output = {name: 'mock', description: 'Headphones', icon_name: 'audio-headphones', volume: 0.8, muted: false};
 
 const TYPES = {id: 'u', volume: 'd', muted: 'b', active: 'b'};
