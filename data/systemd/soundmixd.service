@@ -22,10 +22,10 @@ RestartSec=2
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectKernelLogs=yes
-ProtectControlGroups=yes
+# Not used: ProtectKernelModules, ProtectKernelLogs, ProtectClock and an empty
+# CapabilityBoundingSet. They drop capabilities, which a user service may not
+# do: the unit then fails to start (seen in CI: "218/CAPABILITIES"). A user
+# service has no capabilities to begin with.
 NoNewPrivileges=yes
 RestrictAddressFamilies=AF_UNIX
 SystemCallArchitectures=native

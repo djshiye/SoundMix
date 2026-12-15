@@ -40,8 +40,13 @@ say "The README's install line for $kind"
 printf '%s\n' "$line"
 # One line, and none of the shortcuts that would make it unsafe.
 [ "$(printf '%s\n' "$line" | wc -l)" -eq 1 ] || die "the install command is not a single line"
-for bad in '| *sh' '| *bash' 'trusted=yes' 'nogpgcheck' 'allow-unauthenticated' 'allow-insecure' 'SigLevel = Never' 'SigLevel = Optional' 'gpgcheck=0' ' -k ' '--insecure' 'no-check-certificate'; do
-    if grep -Eq -- "$bad" <<<"$line"; then die "the install line contains '$bad'"; fi
+# Nothing downloaded is piped into a shell.
+if grep -Eq '\|[[:space:]]*(sudo[[:space:]]+)?(ba|da|z)?sh([[:space:]]|$)' <<<"$line"; then
+    die "the install line pipes something into a shell"
+fi
+for bad in 'trusted=yes' 'nogpgcheck' 'allow-unauthenticated' 'allow-insecure' 'SigLevel = Never' \
+           'SigLevel = Optional' 'gpgcheck=0' ' -k ' '--insecure' 'no-check-certificate'; do
+    if grep -Fq -- "$bad" <<<"$line"; then die "the install line contains '$bad'"; fi
 done
 grep -q "$real_fpr" <<<"$line" || die "the install line does not check the key's fingerprint"
 grep -q "$real_site" <<<"$line" || die "the install line does not use $real_site"
@@ -160,7 +165,10 @@ case "$kind" in
         apt-get update -o APT::Update::Error-Mode=any 2>&1 | tee "$work/update"
         if grep -qiE '^(W|E):' "$work/update"; then die "apt did not accept the repository"; fi
         apt-cache policy soundmix | tee "$work/policy"
-        grep -q "500 $test_site/apt" "$work/policy" || die "apt does not see soundmix in the repository"
+        # The package itself has priority 500; everything else from the repository has -1,
+        # so nothing but soundmix can ever come from it (packaging/deb/soundmix.pref).
+        grep -Eq '^ \*\*\* [0-9][^ ]* 500$' "$work/policy" || die "soundmix does not have priority 500"
+        grep -Eq "^ +-1 $test_site/apt " "$work/policy" || die "apt does not see soundmix in the repository"
         apt-get -y upgrade 2>&1 | tail -2
         ;;
     pacman)

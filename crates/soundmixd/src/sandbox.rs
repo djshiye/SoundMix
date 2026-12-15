@@ -262,7 +262,11 @@ impl Plan {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
-        for entry in entries.flatten() {
+        // Sorted, so the same directory always gives the same rules (the
+        // order of `read_dir` depends on the filesystem).
+        let mut entries: Vec<fs::DirEntry> = entries.flatten().take(MAX_VISITED).collect();
+        entries.sort_by_key(fs::DirEntry::file_name);
+        for entry in entries {
             *visited += 1;
             if *visited > MAX_VISITED {
                 return;
@@ -571,8 +575,9 @@ mod tests {
             plan.grants,
             [
                 grant(apps, Right::ReadTree),
-                grant(t.path("elsewhere/apps"), Right::ReadFiles),
+                // In name order of the links, whatever the filesystem's order.
                 grant(t.path("linked-dir"), Right::ReadTree),
+                grant(t.path("elsewhere/apps"), Right::ReadFiles),
             ]
         );
         assert_eq!(plan.skipped_links, 0);
