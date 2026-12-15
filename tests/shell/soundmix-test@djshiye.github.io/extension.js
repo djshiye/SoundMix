@@ -35,7 +35,7 @@ async function until(condition, timeoutMs = 5000) {
 
 class Driver {
     constructor() {
-        const backend = global.stage.context?.get_backend() ?? Clutter.get_default_backend();
+        const backend = global.stage.context.get_backend();
         const seat = backend.get_default_seat();
         this._pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
         this._keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
@@ -92,9 +92,26 @@ class Driver {
         await this.leaveOverview();
     }
 
+    // In a right-to-left layout everything is mirrored: sliders grow towards
+    // the left, and the Left key means "more".
+    get rtl() {
+        return Clutter.get_default_text_direction() === Clutter.TextDirection.RTL;
+    }
+
+    get lessKey() {
+        return this.rtl ? 'Right' : 'Left';
+    }
+
+    get moreKey() {
+        return this.rtl ? 'Left' : 'Right';
+    }
+
+    // `xFraction` counts from the start of the text direction.
     async moveTo(actor, xFraction = 0.5, yFraction = 0.5) {
         const [x, y] = actor.get_transformed_position();
         const [width, height] = actor.get_transformed_size();
+        if (this.rtl)
+            xFraction = 1 - xFraction;
         await this.move(Math.round(x + width * xFraction), Math.round(y + height * yFraction));
     }
 
@@ -319,14 +336,14 @@ async function testKeyboard(t) {
     await t.keys('Down', 'Down', 'Down', 'Down', 'Down');
     t.check('the keyboard hint appears once keys are used', t.indicator._hintItem.visible);
     await t.screenshot('popup-keyboard');
-    await t.keys('Left', 'Left', 'Left');
-    t.check('5x Down reaches the last app, 3x Left is -15%', t.actual('Celluloid'), [31, false]);
+    await t.keys(t.lessKey, t.lessKey, t.lessKey);
+    t.check('5x Down reaches the last app, 3 steps down are -15%', t.actual('Celluloid'), [31, false]);
     await t.keys('Up', 'm');
     t.check('Up then M mutes the app above', t.actual('Web'), [72, true]);
     await t.keys('space');
     t.check('Space unmutes it again', t.actual('Web'), [72, false]);
-    await t.keys('Up', 'Right');
-    t.check('Up then Right is +5%', t.actual('Rhythmbox'), [95, false]);
+    await t.keys('Up', t.moreKey);
+    t.check('Up then one step up is +5%', t.actual('Rhythmbox'), [95, false]);
     t.check('the popup stays open through all of that', t.indicator.menu.isOpen);
     await t.keys('Escape');
     t.check('Escape closes the popup', t.indicator.menu.isOpen, false);
@@ -440,7 +457,7 @@ async function testAccessibility(t) {
     t.check('screen reader: the top-bar icon has a name',
         describe(t.indicator)[1], 'SoundMix');
     await t.keys('Down', 'Down', 'Down');
-    await t.keys('Right');
+    await t.keys(t.moreKey);
     t.check('screen reader: the name follows a keyboard change',
         describe(row)[1], 'Rhythmbox, 95%');
     t.check('screen reader: the focused row reports focus',
@@ -483,14 +500,24 @@ async function testMicrophoneIcon(t) {
     t.check('the engine\'s level meter does not light the microphone icon',
         micIcon.visible, false);
 
+    // The case the extension's fix exists for on GNOME 51: a volume tool that
+    // GNOME itself ignores keeps the microphone open for its own level bar.
+    const volumeTool = record('--device=microphone', '--client-name=Volume Control',
+        '--property=application.id=org.PulseAudio.pavucontrol');
+    await settle();
+    t.check('a meter next to an open volume tool does not light the icon either',
+        micIcon.visible, false);
+
     Main.extensionManager.disableExtension(TARGET);
     await settle();
-    t.lines.push(`# without the extension, this shell shows the icon for a meter: ${micIcon.visible}`);
+    t.check('without the extension\'s fix, GNOME does light it in that case',
+        micIcon.visible, true);
     Main.extensionManager.enableExtension(TARGET);
     await until(() => !!t.indicator);
     await settle();
-    t.check('still off after the extension is turned off and on again',
-        micIcon.visible, false);
+    t.check('off again once the extension is back on', micIcon.visible, false);
+    volumeTool.force_exit();
+    await settle();
 
     const recorder = record('--device=microphone');
     await settle();

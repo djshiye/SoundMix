@@ -10,7 +10,7 @@ import St from 'gi://St';
 
 import {gettext as _} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
-import {addKeyHandler, addScrollHandler, createSlider, verticalBox} from './compat.js';
+import {addKeyHandler, addScrollHandler, createSlider, verticalBox} from './input.js';
 
 const METER_RELEASE_MS = 180;
 const KEY_STEP = 0.05;

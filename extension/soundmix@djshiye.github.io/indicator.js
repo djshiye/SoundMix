@@ -13,7 +13,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {ensureActorVisibleInScrollView} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 
 import {EngineState, MAX_VOLUME} from './backend.js';
-import {addMiddleClickHandler, addScrollHandler, verticalBox} from './compat.js';
+import {addMiddleClickHandler, addScrollHandler, verticalBox} from './input.js';
 import {AppLookup} from './appLookup.js';
 import {VolumeRow, volumeIconName} from './volumeRow.js';
 
@@ -451,10 +451,6 @@ export class SoundMixIndicator extends PanelMenu.Button {
     _showOsd(volume, muted) {
         const icon = new Gio.ThemedIcon({name: volumeIconName(volume, muted)});
         const level = muted ? 0 : volume;
-        const osd = Main.osdWindowManager;
-        if (typeof osd.showAll === 'function')
-            osd.showAll(icon, null, level, this._maxVolume);
-        else
-            osd.show(-1, icon, null, level, this._maxVolume);
+        Main.osdWindowManager.showAll(icon, null, level, this._maxVolume);
     }
 }
