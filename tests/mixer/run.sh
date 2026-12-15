@@ -18,7 +18,7 @@ binary=${1:-"$repo/target/release/soundmix-mixer"}
 binary=$(realpath "$binary")
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'rm -rf "$work" 2>/dev/null || true' EXIT
 export HOME="$work/home" XDG_RUNTIME_DIR="$work/run"
 export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
 export LC_ALL=C.UTF-8

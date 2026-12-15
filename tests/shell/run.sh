@@ -40,7 +40,13 @@ pids=()
 # shellcheck disable=SC2317,SC2329  # not dead code: called by the trap below
 cleanup() {
     for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
-    rm -rf "$work"
+    wait 2>/dev/null || true
+    # Helpers the session started can still be writing for a moment; a folder
+    # that will not go away must not turn a passed test into a failed one.
+    for _ in 1 2 3; do
+        rm -rf "$work" 2>/dev/null && break
+        sleep 0.5
+    done
 }
 trap cleanup EXIT
 
