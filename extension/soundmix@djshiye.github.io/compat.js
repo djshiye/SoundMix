@@ -22,11 +22,11 @@ export function createSlider(value) {
         try {
             // Shells up to 50 handle the wheel in this virtual function.
             WheelFreeSlider = GObject.registerClass(
-            class SoundMixSlider extends Slider {
-                vfunc_scroll_event() {
-                    return Clutter.EVENT_PROPAGATE;
-                }
-            });
+                class SoundMixSlider extends Slider {
+                    vfunc_scroll_event() {
+                        return Clutter.EVENT_PROPAGATE;
+                    }
+                });
         } catch {
             WheelFreeSlider = Slider;
         }
@@ -125,7 +125,10 @@ export function addScrollHandler(actor, handler) {
             break;
         case Clutter.ScrollDirection.SMOOTH: {
             const [dx, dy] = event.get_scroll_delta();
-            steps = Math.abs(dy) >= Math.abs(dx) ? -dy : rtl() ? -dx : dx;
+            if (Math.abs(dy) >= Math.abs(dx))
+                steps = -dy;
+            else
+                steps = rtl() ? -dx : dx;
             break;
         }
         default:

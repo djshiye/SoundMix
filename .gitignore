@@ -2,3 +2,4 @@ target/
 *.zip
 extension/*/schemas/gschemas.compiled
 .qmlls.ini
+node_modules/
