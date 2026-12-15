@@ -1,0 +1,7 @@
+# The compiler that development and CI use, so a lint means the same everywhere.
+# Pinned; bump on purpose. The distribution packages are built with each
+# distribution's own Rust (1.89 or newer), which ignores this file.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

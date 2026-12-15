@@ -74,7 +74,9 @@ not give you:
 - Text that comes from other apps (names, titles) is stripped of control
   characters and length capped before it reaches a UI.
 - The systemd unit (`data/systemd/soundmixd.service`) adds a seccomp filter,
-  `NoNewPrivileges`, `RestrictAddressFamilies=AF_UNIX` and a 64 MB memory cap.
+  `NoNewPrivileges`, `RestrictAddressFamilies=AF_UNIX`, a 64 MB memory cap, and
+  a read-only view of the system and the home folder where the system lets a
+  user service have one. CI starts the unit for real, with and without that.
 - The daemon sandboxes itself with Landlock (`src/sandbox.rs`) before it
   starts any thread. It can then read only the application directories it
   scans (and where their symlinks point), the audio server's cookie and the
@@ -99,7 +101,7 @@ thread, a 2.5 MB binary.
 ## Build and test
 
 ```sh
-cargo build --release          # needs Rust 1.88+, nothing else
+cargo build --release          # needs Rust 1.89+, nothing else
 cargo test                     # unit tests
 cargo clippy --all-targets     # must be silent
 scripts/live-test.sh           # 26 end-to-end checks against your real audio server

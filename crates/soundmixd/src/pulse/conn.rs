@@ -334,8 +334,10 @@ fn handle_control(
 /// `0.0..=1.0`. `None` if the block holds no complete sample.
 fn peak_of(block: &[u8]) -> Option<f32> {
     block
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]).abs())
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|sample| f32::from_le_bytes(*sample).abs())
         .filter(|s| s.is_finite())
         .reduce(f32::max)
         .map(|peak| peak.min(1.0))

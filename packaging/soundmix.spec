@@ -17,7 +17,7 @@ ExclusiveArch:  x86_64
 %global _build_id_links none
 %global _missing_build_ids_terminate_build 0
 
-# Rust 1.88 or newer, a C++17 compiler and Qt 6 (the mixer window), qmake6 on PATH
+# Rust 1.89 or newer, a C++17 compiler and Qt 6 (the mixer window), qmake6 on PATH
 # (qt6-qtbase-devel has it) for cxx-qt, and glib-compile-schemas for the extension.
 BuildRequires:  cargo
 BuildRequires:  rust

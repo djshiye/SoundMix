@@ -674,7 +674,7 @@ mod tests {
             pulse_config: Some(t.path("home/.config/none")),
             ..Inputs::default()
         });
-        assert!(plan.grants.is_empty());
+        assert_eq!(plan.grants, vec![]);
     }
 
     #[test]
@@ -717,7 +717,7 @@ mod tests {
             ..Inputs::default()
         });
         assert!(!plan.restrict_connect);
-        assert!(plan.grants.is_empty());
+        assert_eq!(plan.grants, vec![]);
     }
 
     #[test]

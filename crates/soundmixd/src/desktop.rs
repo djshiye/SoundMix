@@ -399,9 +399,9 @@ mod tests {
         );
         assert_eq!(locale_candidates("pt_BR.UTF-8"), ["pt_BR", "pt"]);
         assert_eq!(locale_candidates("fr"), ["fr"]);
-        assert!(locale_candidates("C.UTF-8").is_empty());
-        assert!(locale_candidates("").is_empty());
-        assert!(locale_candidates("../../etc").is_empty());
+        assert_eq!(locale_candidates("C.UTF-8"), Vec::<String>::new());
+        assert_eq!(locale_candidates(""), Vec::<String>::new());
+        assert_eq!(locale_candidates("../../etc"), Vec::<String>::new());
     }
 
     #[test]

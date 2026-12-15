@@ -8,6 +8,11 @@
 set -eu
 src="$1"
 dest="$2"
+# This fills a package tree. It is not an installer: it sets the permissions of every
+# folder under DEST_DIR, which must never be done to a live system.
+case "$(realpath -m "$dest")" in
+    /|/usr|/etc) echo "refusing: $dest is a live system folder, not a package tree" >&2; exit 1 ;;
+esac
 uuid=soundmix@djshiye.github.io
 
 # The audio engine and the mixer window.

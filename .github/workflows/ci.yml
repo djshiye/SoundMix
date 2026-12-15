@@ -21,6 +21,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "deny.toml"
+      - "rust-toolchain.toml"
       - ".github/workflows/ci.yml"
   push:
     branches: [main]
@@ -31,6 +32,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "deny.toml"
+      - "rust-toolchain.toml"
       - ".github/workflows/ci.yml"
   workflow_dispatch:
 
@@ -73,6 +75,7 @@ jobs:
           key: engine-checks-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: engine-checks-${{ runner.os }}-
       - name: Toolchain
+        # rust-toolchain.toml pins the compiler; rustup fetches it on first use.
         run: rustc --version && cargo --version && cargo clippy --version && cargo fmt --version
       - name: Formatting
         run: cargo fmt --all --check
@@ -80,6 +83,11 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Tests
         run: cargo test --locked
+      - name: Builds with the oldest Rust it promises (Cargo.toml rust-version)
+        run: |
+          msrv="$(awk -F'"' '/^rust-version/ { print $2; exit }' Cargo.toml)"
+          rustup toolchain install "$msrv.0" --profile minimal --no-self-update
+          cargo "+$msrv.0" check --locked
       - name: The D-Bus contract file matches the code
         # The test above compares them; this catches a contract regenerated but not committed.
         run: git diff --exit-code -- data/dbus
@@ -171,21 +179,28 @@ jobs:
         # Ubuntu's kernel has Landlock, so the sandbox must report itself enforced.
         run: EXPECT_SANDBOX=1 KEEP_LOG="$RUNNER_TEMP/soundmixd.log" bash scripts/live-test.sh --installed
 
+      - name: The service also starts where user namespaces are refused
+        # Stock Ubuntu desktops refuse user namespaces to unconfined programs. The
+        # unit's ProtectSystem/ProtectHome/PrivateTmp lines need them, so systemd must
+        # skip those lines and still start the engine, with its own sandbox in force.
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          if unshare --user true 2>/dev/null; then
+            echo "::notice::user namespaces are still allowed on this runner, so this run could not test the fallback"
+          fi
+          systemctl --user stop soundmixd.service
+          since="$(date '+%Y-%m-%d %H:%M:%S')"
+          reply="$(busctl --user get-property io.github.djshiye.SoundMix /io/github/djshiye/SoundMix io.github.djshiye.SoundMix.Mixer1 ApiVersion)"
+          test "$reply" = "u 1"
+          test "$(systemctl --user is-active soundmixd.service)" = active
+          busctl --user call io.github.djshiye.SoundMix /io/github/djshiye/SoundMix io.github.djshiye.SoundMix.Mixer1 GetOutput | grep -q '"default" b true'
+          journalctl --user -u soundmixd.service --since "$since" --no-pager -o cat | tee "$RUNNER_TEMP/fallback.log"
+          grep -Eq 'sandbox: (fully|partially) enforced' "$RUNNER_TEMP/fallback.log"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: What the service looked like
         if: always()
         run: |
           systemctl --user status soundmixd.service --no-pager || true
           echo "--- engine log"; cat "$RUNNER_TEMP/soundmixd.log" 2>/dev/null || journalctl --user -u soundmixd.service --no-pager | tail -50 || true
           echo "--- exposure score (lower is tighter)"; systemd-analyze --user security soundmixd.service --no-pager | tail -3 || true
-
-      - name: "For the record: namespace sandboxing in a user unit on this system"
-        # Why the unit relies on the engine's own Landlock sandbox instead of
-        # ProtectSystem/ProtectHome/PrivateTmp: those need user namespaces in a user
-        # unit. This prints whether they would work here; it never fails the job.
-        if: always()
-        run: |
-          if systemd-run --user --wait --collect -q -p ProtectSystem=strict -p ProtectHome=read-only -p PrivateTmp=yes /bin/true; then
-            echo "namespace sandboxing works in user units on this runner"
-          else
-            echo "namespace sandboxing does NOT work in user units on this runner"
-          fi

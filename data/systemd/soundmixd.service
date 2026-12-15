@@ -12,9 +12,20 @@ RestartSec=2
 
 # Least privilege. The engine needs two local sockets (the session bus and
 # the audio server) and read access to desktop entries. Nothing else.
-# The daemon confines its own filesystem access with Landlock at startup.
-# ProtectSystem, ProtectHome, PrivateTmp and friends are not used: in a user
-# unit they need user namespaces, which Ubuntu restricts through AppArmor.
+# Two layers confine the filesystem:
+#  1. The daemon's own Landlock sandbox, entered at startup. It needs no
+#     privileges, so it applies on every distribution.
+#  2. The systemd options below. In a user unit they need user namespaces.
+#     Where the system does not allow those (Ubuntu's AppArmor policy can
+#     refuse them), systemd skips these options and starts the daemon anyway.
+#     CI starts the unit both ways.
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
 NoNewPrivileges=yes
 RestrictAddressFamilies=AF_UNIX
 SystemCallArchitectures=native

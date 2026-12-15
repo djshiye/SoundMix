@@ -207,7 +207,7 @@ async fn a_server_that_starts_later_is_picked_up() {
     let mut rig = Rig::start(server);
 
     assert_eq!(rig.ask(Cmd::Backend).await, "");
-    assert!(rig.streams().await.is_empty());
+    assert_eq!(rig.streams().await, vec![]);
     assert_eq!(
         rig.ask(|reply| Cmd::SetOutputVolume { volume: 0.5, reply })
             .await,
@@ -423,8 +423,8 @@ async fn unknown_targets_never_reach_the_server() {
     assert_eq!(set, Err(EngineError::NotFound));
 
     let world = rig.server.world();
-    assert!(world.volume_requests.is_empty());
-    assert!(world.default_requests.is_empty());
+    assert_eq!(world.volume_requests, vec![]);
+    assert_eq!(world.default_requests, Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -798,8 +798,8 @@ async fn losing_the_server_in_the_middle_of_a_request_is_survived() {
 
     // While it is down, questions get honest answers at once.
     assert_eq!(rig.ask(Cmd::Backend).await, "");
-    assert!(rig.streams().await.is_empty());
-    assert!(rig.outputs().await.is_empty());
+    assert_eq!(rig.streams().await, vec![]);
+    assert_eq!(rig.outputs().await, vec![]);
     assert_eq!(
         rig.ask(|reply| Cmd::SetMute {
             id: 4,
