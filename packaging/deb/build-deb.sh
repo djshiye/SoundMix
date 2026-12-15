@@ -41,7 +41,10 @@ entries_sum() { sed -e 's/[[:space:]]*$//' -e '/^#/d' -e '/^$/d' "$1" | sha256su
 sed -e "s/@SOURCES_SUM@/$(entries_sum packaging/deb/soundmix.sources)/" \
     -e "s/@PREF_SUM@/$(entries_sum packaging/deb/soundmix.pref)/" packaging/deb/postrm > "$root/DEBIAN/postrm"
 chmod 755 "$root/DEBIAN/postrm"
-echo "/etc/xdg/autostart/io.github.djshiye.SoundMix.FirstRun.desktop" > "$root/DEBIAN/conffiles"
+# No conffiles on purpose. dpkg keeps a conffile on `apt remove` (only purge deletes it),
+# which would leave the first-login entry in /etc/xdg/autostart pointing at a helper that
+# is gone. As a plain file it leaves with the package. To switch it off for one person,
+# put a file of the same name with Hidden=true in ~/.config/autostart.
 (cd "$root" && find . -path ./DEBIAN -prune -o -type f -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' md5sum) > "$root/DEBIAN/md5sums"
 mkdir -p "$out"
 # xz for both members, so the signing script can read the control file with Python alone.

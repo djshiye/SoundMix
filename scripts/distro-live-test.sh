@@ -80,7 +80,7 @@ user() {
         -e EXPECT_SANDBOX=1 "$name" "$@"
 }
 
-echo "session bus: $(user bash -c 'cat "/proc/$(systemctl --user show dbus.service -p MainPID --value)/comm"' 2>/dev/null || echo unknown)"
+echo "session bus: $(user bash -c 'for unit in dbus-broker.service dbus.service; do pid=$(systemctl --user show "$unit" -p MainPID --value); if [ "${pid:-0}" != 0 ]; then cat "/proc/$pid/comm"; exit; fi; done; echo unknown')"
 
 echo "--- audio"
 user systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service

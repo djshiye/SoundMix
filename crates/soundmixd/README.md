@@ -94,21 +94,42 @@ not give you:
 
 ## Cost
 
-Measured on PipeWire 1.0.5 with two apps playing: 0 % CPU while idle, about
-1 % of one core while a client watches the meters, 4.5 MB of memory, one
-thread, a 2.5 MB binary.
+Measured on PipeWire 1.0.5: 0 % CPU while nobody watches the meters, about
+1 % of one core while a client watches ten apps and the output, 4.7 MB of
+memory, a 2.5 MB binary.
+
+## Known limits
+
+- **GNOME's microphone icon.** Level meters are listening streams on what
+  apps play, and GNOME counts every listening stream as a recording. The
+  extension (`micIndicator.js`) keeps the icon honest by recognising the
+  engine's meter streams (app id `io.github.djshiye.SoundMix`, stream name
+  `Peak detect`; both are part of the contract and must stay as they are).
+  With the extension switched off and only the mixer window open, the icon
+  does show while the window is open.
+- **First meter value on PulseAudio.** On PipeWire the first level arrives
+  within about 0.25 s. PulseAudio itself can take up to about 2 s to start a
+  meter stream. After that both deliver 20 to 30 levels a second.
 
 ## Build and test
 
 ```sh
 cargo build --release          # needs Rust 1.89+, nothing else
-cargo test                     # unit tests
+cargo test                     # unit tests and scripted-server scenarios
 cargo clippy --all-targets     # must be silent
-scripts/live-test.sh           # 26 end-to-end checks against your real audio server
+scripts/live-test.sh           # end-to-end checks against your real audio server
+scripts/bus-gone-test.sh       # the engine leaves when its session bus does
 ```
 
 `scripts/live-test.sh` plays a quiet tone for a few seconds and drives the
-daemon over D-Bus. It needs `pactl`, `paplay`, `busctl`, `gjs` and `python3`.
+daemon over D-Bus. It needs `pactl`, `paplay`, `busctl`, `dbus-monitor`, `gjs`
+and `python3`. With `--installed` it tests the installed systemd user service
+instead of a binary it starts itself.
+
+CI (`.github/workflows/ci.yml`) runs all of this on every change, and runs
+the `--installed` test on a GitHub runner with PipeWire and with PulseAudio,
+and on booted Fedora 45, Ubuntu 26.10 and Arch Linux, the releases that ship
+GNOME 51 (`scripts/distro-live-test.sh`).
 
 Try it by hand:
 
