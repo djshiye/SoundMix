@@ -10,9 +10,11 @@ import St from 'gi://St';
 
 import {gettext as _} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
-import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
+import {addKeyHandler, addScrollHandler, createSlider, verticalBox} from './compat.js';
 
 const METER_RELEASE_MS = 180;
+const KEY_STEP = 0.05;
+const SCROLL_STEP = 0.02;
 
 // St's CSS has no `opacity`, so dimming is done on the actors.
 const OPACITY_FULL = 255;
@@ -58,8 +60,7 @@ export const VolumeRow = GObject.registerClass({
         });
         this.add_child(this._icon);
 
-        const body = new St.BoxLayout({
-            vertical: true,
+        const body = verticalBox({
             x_expand: true,
             style_class: 'soundmix-row-body',
         });
@@ -89,13 +90,12 @@ export const VolumeRow = GObject.registerClass({
 
         // Line 2: slider (with the meter right under it) · mute button
         const controls = new St.BoxLayout({style_class: 'soundmix-row-controls'});
-        const track = new St.BoxLayout({
-            vertical: true,
+        const track = verticalBox({
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
 
-        this._slider = new Slider(0);
+        this._slider = createSlider(0);
         this._slider.x_expand = true;
         this._slider.connect('notify::value', () => this._onSliderChanged());
         this._slider.connect('drag-begin', () => (this._dragging = true));
@@ -133,7 +133,18 @@ export const VolumeRow = GObject.registerClass({
         controls.add_child(this._muteButton);
         body.add_child(controls);
 
+        addKeyHandler(this, symbol => this._onKeyPress(symbol));
+        this._scroll = addScrollHandler(this, steps => this._nudge(steps * SCROLL_STEP));
+
         this._sync();
+    }
+
+    /**
+     * Whether scrolling over the row changes its volume. Turn it off when the
+     * wheel is needed for something else, such as scrolling a long list.
+     */
+    setScrollAdjusts(adjusts) {
+        this._scroll.setEnabled(adjusts);
     }
 
     /** True while the user is holding the slider. */
@@ -156,8 +167,9 @@ export const VolumeRow = GObject.registerClass({
     setLabels(name, subtitle) {
         this._name = name;
         this._nameLabel.text = name;
+        // Stays in the layout even when empty: it is what pushes the
+        // percentage to the far edge.
         this._subtitleLabel.text = subtitle;
-        this._subtitleLabel.visible = subtitle.length > 0;
         this._sync();
     }
 
@@ -213,24 +225,29 @@ export const VolumeRow = GObject.registerClass({
         }
     }
 
-    vfunc_key_press_event(event) {
-        switch (event.get_key_symbol()) {
+    _onKeyPress(symbol) {
+        const rtl = this.get_text_direction() === Clutter.TextDirection.RTL;
+        switch (symbol) {
         case Clutter.KEY_m:
         case Clutter.KEY_M:
             this.emit('mute-toggled');
-            return Clutter.EVENT_STOP;
+            return true;
         case Clutter.KEY_Left:
-        case Clutter.KEY_Right:
         case Clutter.KEY_KP_Left:
+            this._nudge(rtl ? KEY_STEP : -KEY_STEP);
+            return true;
+        case Clutter.KEY_Right:
         case Clutter.KEY_KP_Right:
-            return this._slider.vfunc_key_press_event(event);
+            this._nudge(rtl ? -KEY_STEP : KEY_STEP);
+            return true;
         default:
-            return super.vfunc_key_press_event(event);
+            return false;
         }
     }
 
-    vfunc_scroll_event(event) {
-        return this._slider.scroll(event);
+    _nudge(delta) {
+        const value = this._slider.value + delta;
+        this._slider.value = Math.min(Math.max(value, 0), this._slider.maximum_value);
     }
 
     _onSliderChanged() {

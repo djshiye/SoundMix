@@ -2,6 +2,7 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GObject from 'gi://GObject';
+import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 
@@ -12,6 +13,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {ensureActorVisibleInScrollView} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 
 import {EngineState, MAX_VOLUME} from './backend.js';
+import {addMiddleClickHandler, addScrollHandler, verticalBox} from './compat.js';
 import {VolumeRow, volumeIconName} from './volumeRow.js';
 
 const MIXER_APP_ID = 'io.github.djshiye.SoundMix.desktop';
@@ -63,7 +65,8 @@ class SoundMixIndicator extends PanelMenu.Button {
         ];
         this._settingsId = settings.connect('changed', () => this._syncAll());
         this.menu.connect('open-state-changed', (_menu, open) => this._onOpenChanged(open));
-        this.connect('scroll-event', (_actor, event) => this._onScroll(event));
+        addScrollHandler(this, steps => this._onScroll(steps));
+        addMiddleClickHandler(this, () => this._toggleOutputMute());
 
         this._syncAll();
     }
@@ -75,20 +78,6 @@ class SoundMixIndicator extends PanelMenu.Button {
         this._settings.disconnect(this._settingsId);
         this._rows.clear();
         super.destroy();
-    }
-
-    // Middle-click on the top-bar icon mutes the output.
-    vfunc_event(event) {
-        if (event.type() === Clutter.EventType.BUTTON_PRESS &&
-            event.get_button() === Clutter.BUTTON_MIDDLE) {
-            const output = this._mixer.output;
-            if (output) {
-                this._mixer.setOutputMute(!output.muted);
-                this._showOsd(output.volume, !output.muted);
-            }
-            return Clutter.EVENT_STOP;
-        }
-        return super.vfunc_event(event);
     }
 
     get _maxVolume() {
@@ -124,6 +113,7 @@ class SoundMixIndicator extends PanelMenu.Button {
             overlay_scrollbars: true,
             child: this._streamSection.actor,
         });
+        this._listAdjustment.connect('changed', () => this._syncScrollBehaviour());
         const scrollSection = new PopupMenu.PopupMenuSection();
         scrollSection.actor.add_child(this._scrollView);
         this.menu.addMenuItem(scrollSection);
@@ -144,8 +134,7 @@ class SoundMixIndicator extends PanelMenu.Button {
             can_focus: false,
             style_class: 'soundmix-empty',
         });
-        const box = new St.BoxLayout({
-            vertical: true,
+        const box = verticalBox({
             x_expand: true,
             x_align: Clutter.ActorAlign.CENTER,
         });
@@ -188,7 +177,10 @@ class SoundMixIndicator extends PanelMenu.Button {
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
-        this._statusLabel.clutter_text.line_wrap = true;
+        this._statusLabel.clutter_text.set({
+            line_wrap: true,
+            ellipsize: Pango.EllipsizeMode.NONE,
+        });
         item.add_child(this._statusLabel);
 
         this._restartButton = new St.Button({
@@ -308,6 +300,7 @@ class SoundMixIndicator extends PanelMenu.Button {
         });
         row.connect('key-focus-in',
             () => ensureActorVisibleInScrollView(this._scrollView, row));
+        row.setScrollAdjusts(!this._listOverflows());
         return row;
     }
 
@@ -321,6 +314,23 @@ class SoundMixIndicator extends PanelMenu.Button {
         row.setVolume(info.volume);
         row.setMuted(info.muted);
         row.setActive(info.active);
+    }
+
+    get _listAdjustment() {
+        return this._scrollView.vadjustment ?? this._scrollView.vscroll.adjustment;
+    }
+
+    _listOverflows() {
+        const adjustment = this._listAdjustment;
+        return adjustment.upper > adjustment.page_size + 1;
+    }
+
+    // In a list long enough to scroll, the wheel scrolls the list; otherwise
+    // it adjusts the app under the pointer.
+    _syncScrollBehaviour() {
+        const adjusts = !this._listOverflows();
+        for (const row of this._rows.values())
+            row.setScrollAdjusts(adjusts);
     }
 
     _onStreamChanged(info) {
@@ -387,30 +397,25 @@ class SoundMixIndicator extends PanelMenu.Button {
 
     // -- top-bar icon gestures ----------------------------------------------
 
-    _onScroll(event) {
+    // Scrolling on the top-bar icon changes the output volume.
+    _onScroll(steps) {
         const output = this._mixer.output;
-        if (!output || event.is_pointer_emulated())
-            return Clutter.EVENT_PROPAGATE;
+        if (!output || steps === 0)
+            return;
 
-        let delta;
-        switch (event.get_scroll_direction()) {
-        case Clutter.ScrollDirection.UP:
-            delta = SCROLL_STEP;
-            break;
-        case Clutter.ScrollDirection.DOWN:
-            delta = -SCROLL_STEP;
-            break;
-        case Clutter.ScrollDirection.SMOOTH:
-            delta = -event.get_scroll_delta()[1] * SCROLL_STEP;
-            break;
-        default:
-            return Clutter.EVENT_PROPAGATE;
-        }
-
-        const volume = Math.min(Math.max(output.volume + delta, 0), this._maxVolume);
+        const volume = Math.min(Math.max(output.volume + steps * SCROLL_STEP, 0),
+            this._maxVolume);
         this._mixer.setOutputVolume(volume);
         this._showOsd(volume, output.muted);
-        return Clutter.EVENT_STOP;
+    }
+
+    // Middle-click on the top-bar icon mutes the output.
+    _toggleOutputMute() {
+        const output = this._mixer.output;
+        if (!output)
+            return;
+        this._mixer.setOutputMute(!output.muted);
+        this._showOsd(output.volume, !output.muted);
     }
 
     _showOsd(volume, muted) {
