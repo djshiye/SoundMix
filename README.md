@@ -12,7 +12,7 @@ No more digging through Settings.
 <img src="docs/screenshots/popup-dark.png" width="400" alt="The SoundMix popup open from the top bar in dark style: one row per app with a slider, a mute button and a live level meter">
 <img src="docs/screenshots/popup-light.png" width="400" alt="The same popup in light style">
 
-Made for **GNOME 50 and 51** on **Fedora** (44, 45), **Ubuntu** (26.04 LTS, 26.10) and **Arch Linux**.<br>
+Made for **GNOME 51** on **Fedora 45**, **Ubuntu 26.10** and **Arch Linux**.<br>
 Works with **PipeWire** and **PulseAudio**.
 
 </div>
@@ -100,6 +100,7 @@ Your volumes are kept by the audio server itself, so nothing is lost and nothing
 
 ## If something is off
 
+- **The install stops over `gnome-shell`.** SoundMix needs GNOME 51. Fedora 44 and Ubuntu 26.04 have GNOME 50, so the package manager refuses and changes nothing. Check yours with `gnome-shell --version`.
 - **No icon in the top bar after installing.** Log out and back in once. Then check that it is on: `gnome-extensions enable soundmix@djshiye.github.io`.
 - **The popup says the engine stopped.** Press **Restart** in the popup. To see why it stopped: `journalctl --user -u soundmixd -b`.
 - **Found a bug?** [Open an issue](https://github.com/djshiye/SoundMix/issues/new) and say which Linux and GNOME version you use.

@@ -190,8 +190,11 @@ jobs:
         # skip those lines and still start the engine, with its own sandbox in force.
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
-          if unshare --user true 2>/dev/null; then
-            echo "::notice::user namespaces are still allowed on this runner, so this run could not test the fallback"
+          # What systemd needs for those lines is a user namespace it can mount in.
+          if unshare --user --map-root-user --mount true 2>/dev/null; then
+            echo "::notice::user namespaces still work on this runner, so this run could not test the fallback"
+          else
+            echo "::notice::user namespaces are refused here, so the fallback was tested for real"
           fi
           systemctl --user stop soundmixd.service
           since="$(date '+%Y-%m-%d %H:%M:%S')"
@@ -209,3 +212,45 @@ jobs:
           systemctl --user status soundmixd.service --no-pager || true
           echo "--- engine log"; cat "$RUNNER_TEMP/soundmixd.log" 2>/dev/null || journalctl --user -u soundmixd.service --no-pager | tail -50 || true
           echo "--- exposure score (lower is tighter)"; systemd-analyze --user security soundmixd.service --no-pager | tail -3 || true
+
+  # The same end-to-end test on the releases that ship GNOME 51, the one supported
+  # GNOME: each is booted with its own systemd, session bus, PipeWire and WirePlumber,
+  # and the engine runs there as the real D-Bus-activated user service.
+  distro:
+    name: live on ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu 26.10
+            distro: ubuntu
+            image: ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd  # pinned; bump on purpose
+          - name: Fedora 45
+            distro: fedora
+            image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c  # pinned; bump on purpose
+          - name: Arch Linux
+            distro: arch
+            image: archlinux@sha256:375a401bb3c6376b37f40b6dfa25067db37ec78d0b7af67ae6315f43a0184a9d  # pinned; bump on purpose
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: engine-release-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: engine-release-${{ runner.os }}-
+      - name: Build the release
+        run: cargo build --release --locked
+      - name: End-to-end test on ${{ matrix.name }}
+        env:
+          DISTRO: ${{ matrix.distro }}
+          IMAGE: ${{ matrix.image }}
+        run: bash scripts/distro-live-test.sh "$DISTRO" "$IMAGE" target/release/soundmixd

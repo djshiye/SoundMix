@@ -50,7 +50,7 @@ and a `.pkg.tar.xz` for Arch.
   verifies. Anything else is left out.
 - **GitHub Pages** (`pages.yml`) has no key and can't sign. It publishes only if every package
   and index is signed by the key in `packaging/RPM-GPG-KEY-soundmix` on `main`, every Fedora
-  package is SoundMix for x86_64, real `apt` (Ubuntu 26.04) and `pacman` (Arch) accept the
+  package is SoundMix for x86_64, real `apt` (Ubuntu 26.10) and `pacman` (Arch) accept the
   repositories, and the version is not older than the one the site serves. The site is at
   `https://djshiye.github.io/SoundMix/`, with `rpms/`, `apt/` and `arch/` folders, the public key,
   `soundmix.repo` and `version.txt`.

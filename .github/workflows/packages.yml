@@ -33,12 +33,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The Ubuntu package, built on Ubuntu 26.04.
+  # The Ubuntu package, built on Ubuntu 26.10.
   deb:
     if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'packages') && (github.event.action != 'labeled' || github.event.label.name == 'packages'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    container: ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db  # pinned; bump on purpose
+    container: ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd  # pinned; bump on purpose
     permissions:
       contents: read
     steps:
@@ -70,12 +70,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # The Ubuntu package on a fresh Ubuntu 26.04: install, check, remove, check.
+  # The Ubuntu package on a fresh Ubuntu 26.10: install, check, remove, check.
   deb-test:
     needs: [deb]
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    container: ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db  # pinned; bump on purpose
+    container: ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd  # pinned; bump on purpose
     permissions:
       contents: read
     env:
@@ -109,12 +109,12 @@ jobs:
           test "${PIPESTATUS[0]}" -eq 0
           ! grep -E 'NO_PUBKEY|soundmix' /tmp/update.log
 
-  # The Fedora package, built with rpmbuild on Fedora 44.
+  # The Fedora package, built with rpmbuild on Fedora 45.
   rpm:
     if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'packages') && (github.event.action != 'labeled' || github.event.label.name == 'packages'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    container: fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e  # pinned; bump on purpose
+    container: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c  # pinned; bump on purpose
     permissions:
       contents: read
     steps:
@@ -145,12 +145,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # The Fedora package on a fresh Fedora 44: install, check, remove, check.
+  # The Fedora package on a fresh Fedora 45: install, check, remove, check.
   rpm-test:
     needs: [rpm]
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    container: fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e  # pinned; bump on purpose
+    container: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c  # pinned; bump on purpose
     permissions:
       contents: read
     steps:
@@ -252,12 +252,12 @@ jobs:
           - kind: dnf
             artifact: rpm
             file: "out/soundmix-[0-9]*.x86_64.rpm"
-            image: fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e  # pinned; bump on purpose
+            image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c  # pinned; bump on purpose
             tools: dnf install -y -q --setopt=install_weak_deps=False sudo gnupg2 rpm-sign createrepo_c python3 curl gawk systemd dbus-daemon
           - kind: apt
             artifact: deb
             file: "out/soundmix_*_amd64.deb"
-            image: ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db  # pinned; bump on purpose
+            image: ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd  # pinned; bump on purpose
             tools: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo gnupg python3 curl wget ca-certificates
           - kind: pacman
             artifact: arch

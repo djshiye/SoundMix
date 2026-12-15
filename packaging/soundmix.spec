@@ -34,9 +34,9 @@ BuildRequires:  desktop-file-utils
 # Controls, Layouts, Shapes, Window, Templates, WorkerScript, Labs.Settings are all in
 # qt6-qtdeclarative), the GNOME Shell the extension runs in, an audio server that speaks
 # the PulseAudio protocol (PipeWire's or PulseAudio itself) and the session bus.
-# GNOME 50 or newer, as on Ubuntu. The ~ also lets in Fedora's test releases of 50
-# (50~alpha, 50~beta, 50~rc sort before 50.0, and after 50~), and 49.x stays out.
-Requires:       gnome-shell >= 50~
+# GNOME 51 is the one supported GNOME (Fedora 45). Older ones stay out here; the
+# extension's metadata.json is what keeps it off a GNOME it was not tested with.
+Requires:       gnome-shell >= 51
 Requires:       (pipewire-pulseaudio or pulseaudio)
 Requires:       qt6-qtbase
 Requires:       qt6-qtdeclarative
