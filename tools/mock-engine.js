@@ -3,11 +3,12 @@
 //
 // A stand-in for the SoundMix engine, for working on the UIs without audio.
 // It owns io.github.djshiye.SoundMix on the session bus, serves a few fake
-// apps and animates their level meters. See docs/dbus-api.md.
+// apps and animates their level meters. The real contract is data/dbus/io.github.djshiye.SoundMix.Mixer1.xml.
 //
 //   gjs -m tools/mock-engine.js            # API version 1
 //   gjs -m tools/mock-engine.js --api=2    # pretend to be an incompatible engine
 //   gjs -m tools/mock-engine.js --many     # a long list, to test scrolling
+//   gjs -m tools/mock-engine.js --empty    # nothing is playing
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -34,10 +35,19 @@ const IFACE = `
   </interface>
 </node>`;
 
+// Only the mock has this; the tests ask it how many clients watch levels.
+const CONTROL_IFACE = `
+<node>
+  <interface name="io.github.djshiye.SoundMix.MockControl">
+    <method name="Watchers"><arg type="u" direction="out"/></method>
+  </interface>
+</node>`;
+
 const apiVersion = Number(ARGV.find(a => a.startsWith('--api='))?.slice(6) ?? 1);
 
 const streams = [
     {id: 41, app_key: 'org.gnome.Epiphany', app_name: 'Web', icon_name: 'org.gnome.Epiphany', title: 'Lo-fi beats to relax to — YouTube', volume: 0.72, muted: false, active: true},
+    {id: 45, app_key: 'org.gnome.Epiphany', app_name: 'Web', icon_name: 'org.gnome.Epiphany', title: 'GNOME 51 release video — YouTube', volume: 0.72, muted: false, active: true},
     {id: 42, app_key: 'rhythmbox', app_name: 'Rhythmbox', icon_name: 'rhythmbox', title: 'Daft Punk — Giorgio by Moroder', volume: 0.9, muted: false, active: true},
     {id: 43, app_key: 'org.gnome.Calls', app_name: 'Calls', icon_name: 'org.gnome.Calls', title: 'Team stand-up', volume: 1.0, muted: true, active: true},
     {id: 44, app_key: 'io.github.celluloid_player.Celluloid', app_name: 'Celluloid', icon_name: 'io.github.celluloid_player.Celluloid', title: 'Big Buck Bunny.mkv', volume: 0.46, muted: false, active: false},
@@ -49,6 +59,8 @@ if (ARGV.includes('--many')) {
         title: '', volume: 0.3 + 0.08 * i, muted: false, active: i % 3 !== 2,
     }));
 }
+if (ARGV.includes('--empty'))
+    streams.length = 0;
 const output = {name: 'mock', description: 'Headphones', icon_name: 'audio-headphones', volume: 0.8, muted: false};
 
 const TYPES = {id: 'u', volume: 'd', muted: 'b', active: 'b'};
@@ -59,12 +71,25 @@ const badVolume = v => !Number.isFinite(v) || v < 0 || v > 1.5;
 let watchers = 0;
 
 class MockEngine {
-    get ApiVersion() { return apiVersion; }
-    get Backend() { return 'mock'; }
+    get ApiVersion() {
+        return apiVersion;
+    }
 
-    GetStreams() { return streams.map(pack); }
-    GetOutput() { return pack(output); }
-    WatchLevels(enable) { watchers = Math.max(0, watchers + (enable ? 1 : -1)); }
+    get Backend() {
+        return 'mock';
+    }
+
+    GetStreams() {
+        return streams.map(pack);
+    }
+
+    GetOutput() {
+        return pack(output);
+    }
+
+    WatchLevels(enable) {
+        watchers = Math.max(0, watchers + (enable ? 1 : -1));
+    }
 
     SetVolumeAsync([id, volume], invocation) {
         const stream = streams.find(s => s.id === id);
@@ -86,12 +111,19 @@ class MockEngine {
     }
 
     SetAppVolume(key, volume) {
-        if (!badVolume(volume))
-            streams.filter(s => s.app_key === key).forEach(s => { s.volume = volume; this._changed(s); });
+        if (!badVolume(volume)) {
+            streams.filter(s => s.app_key === key).forEach(s => {
+                s.volume = volume;
+                this._changed(s);
+            });
+        }
     }
 
     SetAppMute(key, muted) {
-        streams.filter(s => s.app_key === key).forEach(s => { s.muted = muted; this._changed(s); });
+        streams.filter(s => s.app_key === key).forEach(s => {
+            s.muted = muted;
+            this._changed(s);
+        });
     }
 
     SetOutputVolume(volume) {
@@ -117,12 +149,19 @@ class MockEngine {
 
 const engine = new MockEngine();
 engine.dbus = Gio.DBusExportedObject.wrapJSObject(IFACE, engine);
+const control = Gio.DBusExportedObject.wrapJSObject(CONTROL_IFACE, {Watchers: () => watchers});
 
 const loop = new GLib.MainLoop(null, false);
 Gio.bus_own_name(Gio.BusType.SESSION, 'io.github.djshiye.SoundMix', Gio.BusNameOwnerFlags.NONE,
-    connection => engine.dbus.export(connection, '/io/github/djshiye/SoundMix'),
+    connection => {
+        engine.dbus.export(connection, '/io/github/djshiye/SoundMix');
+        control.export(connection, '/io/github/djshiye/SoundMix');
+    },
     () => print(`mock engine on the bus (ApiVersion ${apiVersion})`),
-    () => { printerr('could not own the bus name'); loop.quit(); });
+    () => {
+        printerr('could not own the bus name');
+        loop.quit();
+    });
 
 // Fake, music-like peaks at 30 Hz while somebody is watching.
 let tick = 0;

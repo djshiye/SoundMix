@@ -38,12 +38,16 @@ export function formatPercent(volume) {
     return _('%d%%').replace('%d', Math.round(volume * 100)).replace('%%', '%');
 }
 
-export const VolumeRow = GObject.registerClass({
-    Signals: {
-        'volume-changed': {param_types: [GObject.TYPE_DOUBLE]},
-        'mute-toggled': {},
-    },
-}, class VolumeRow extends PopupMenu.PopupBaseMenuItem {
+export class VolumeRow extends PopupMenu.PopupBaseMenuItem {
+    static {
+        GObject.registerClass({
+            Signals: {
+                'volume-changed': {param_types: [GObject.TYPE_DOUBLE]},
+                'mute-toggled': {},
+            },
+        }, this);
+    }
+
     _init() {
         super._init({activate: false, style_class: 'soundmix-row'});
 
@@ -123,8 +127,9 @@ export const VolumeRow = GObject.registerClass({
         this._muteIcon = new St.Icon({icon_size: 16});
         this._muteButton = new St.Button({
             style_class: 'soundmix-mute icon-button flat',
-            // Keyboard users mute with M on the row; keeping the button out of
-            // the focus chain makes ↑/↓ move exactly one app at a time.
+            // Keyboard users mute with M, Space or Enter on the row; keeping
+            // the button out of the focus chain makes ↑/↓ move exactly one app
+            // at a time.
             can_focus: false,
             child: this._muteIcon,
             y_align: Clutter.ActorAlign.CENTER,
@@ -230,6 +235,9 @@ export const VolumeRow = GObject.registerClass({
         switch (symbol) {
         case Clutter.KEY_m:
         case Clutter.KEY_M:
+        case Clutter.KEY_space:
+        case Clutter.KEY_Return:
+        case Clutter.KEY_KP_Enter:
             this.emit('mute-toggled');
             return true;
         case Clutter.KEY_Left:
@@ -275,4 +283,4 @@ export const VolumeRow = GObject.registerClass({
             ? _('%s, %s, muted').replace('%s', this._name).replace('%s', percent)
             : _('%s, %s').replace('%s', this._name).replace('%s', percent);
     }
-});
+}

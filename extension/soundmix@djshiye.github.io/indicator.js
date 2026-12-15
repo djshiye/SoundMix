@@ -6,7 +6,7 @@ import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 
-import {gettext as _} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {gettext as _, ngettext} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
@@ -14,36 +14,36 @@ import {ensureActorVisibleInScrollView} from 'resource:///org/gnome/shell/misc/a
 
 import {EngineState, MAX_VOLUME} from './backend.js';
 import {addMiddleClickHandler, addScrollHandler, verticalBox} from './compat.js';
+import {AppLookup} from './appLookup.js';
 import {VolumeRow, volumeIconName} from './volumeRow.js';
 
 const MIXER_APP_ID = 'io.github.djshiye.SoundMix.desktop';
 const SOUND_SETTINGS_APP_ID = 'gnome-sound-panel.desktop';
 const SCROLL_STEP = 0.05;
-const OUTPUT_ID = 0;
 
-function findApp(info) {
-    const appSystem = Shell.AppSystem.get_default();
-    for (const candidate of [info.appId, info.appKey, info.iconName, info.appName]) {
-        if (!candidate)
-            continue;
-        const app = appSystem.lookup_app(`${candidate}.desktop`) ??
-            appSystem.lookup_desktop_wmclass(candidate) ??
-            appSystem.lookup_startup_wmclass(candidate);
-        if (app)
-            return app;
-    }
-    return null;
+function subtitleFor(app) {
+    if (app.titles.length === 1)
+        return app.titles[0];
+    const count = app.streamIds.length;
+    if (count < 2)
+        return '';
+    // Translators: shown next to an app that plays several things at once.
+    return ngettext('%d stream', '%d streams', count).replace('%d', count);
 }
 
-export const SoundMixIndicator = GObject.registerClass(
-class SoundMixIndicator extends PanelMenu.Button {
+export class SoundMixIndicator extends PanelMenu.Button {
+    static {
+        GObject.registerClass(this);
+    }
+
     _init(extension, mixer, settings) {
         super._init(0.5, _('SoundMix'));
 
         this._extension = extension;
         this._mixer = mixer;
         this._settings = settings;
-        this._rows = new Map(); // stream id → VolumeRow
+        this._rows = new Map(); // app key → VolumeRow
+        this._lookup = new AppLookup();
 
         this._gicon = Gio.icon_new_for_string(
             `${extension.path}/icons/soundmix-symbolic.svg`);
@@ -55,11 +55,9 @@ class SoundMixIndicator extends PanelMenu.Button {
         this._buildMenu();
 
         this._mixerIds = [
-            mixer.connect('reset', () => this._syncStreams()),
-            mixer.connect('stream-added', () => this._syncStreams()),
-            mixer.connect('stream-removed', () => this._syncStreams()),
-            mixer.connect('stream-changed', (_m, info) => this._onStreamChanged(info)),
-            mixer.connect('levels', (_m, peaks) => this._onLevels(peaks)),
+            mixer.connect('apps-changed', () => this._syncApps()),
+            mixer.connect('levels',
+                (_m, peaks, outputPeak) => this._onLevels(peaks, outputPeak)),
             mixer.connect('output-changed', () => this._syncOutput()),
             mixer.connect('engine-state-changed', () => this._syncEngineState()),
         ];
@@ -76,6 +74,7 @@ class SoundMixIndicator extends PanelMenu.Button {
         this._mixerIds.forEach(id => this._mixer.disconnect(id));
         this._mixerIds = [];
         this._settings.disconnect(this._settingsId);
+        this._lookup.destroy();
         this._rows.clear();
         super.destroy();
     }
@@ -123,6 +122,9 @@ class SoundMixIndicator extends PanelMenu.Button {
 
         this._statusItem = this._buildStatus();
         this.menu.addMenuItem(this._statusItem);
+
+        this._hintItem = this._buildKeyboardHint();
+        this.menu.addMenuItem(this._hintItem);
 
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         this.menu.addMenuItem(this._buildFooter());
@@ -194,6 +196,25 @@ class SoundMixIndicator extends PanelMenu.Button {
         return item;
     }
 
+    // Shown once the keyboard is used in the popup, so the keys are discoverable
+    // without getting in the way of mouse users.
+    _buildKeyboardHint() {
+        const item = new PopupMenu.PopupBaseMenuItem({
+            reactive: false,
+            can_focus: false,
+            style_class: 'soundmix-hint',
+        });
+        item.visible = false;
+        item.add_child(new St.Label({
+            // Translators: keyboard help under the app list. Keep it short.
+            text: _('←  →  volume      M  mute      ↑  ↓  next app'),
+            opacity: 165,
+            x_expand: true,
+            x_align: Clutter.ActorAlign.CENTER,
+        }));
+        return item;
+    }
+
     _buildFooter() {
         const item = new PopupMenu.PopupBaseMenuItem({
             reactive: false,
@@ -217,7 +238,7 @@ class SoundMixIndicator extends PanelMenu.Button {
         this._mixerButton = launcher(_('Open Mixer'), MIXER_APP_ID);
         this._soundSettingsButton = launcher(_('Sound Settings'), SOUND_SETTINGS_APP_ID);
 
-        const prefsButton = new St.Button({
+        const prefsButton = this._prefsButton = new St.Button({
             style_class: 'icon-button flat soundmix-prefs',
             can_focus: true,
             accessible_name: _('SoundMix Settings'),
@@ -240,7 +261,7 @@ class SoundMixIndicator extends PanelMenu.Button {
     _syncAll() {
         this._outputRow.setMaximum(this._maxVolume);
         this._syncOutput();
-        this._syncStreams();
+        this._syncApps(true);
         this._syncEngineState();
         this._syncLevelWatch();
     }
@@ -257,63 +278,79 @@ class SoundMixIndicator extends PanelMenu.Button {
         this._outputRow.setMuted(output.muted);
     }
 
-    _syncStreams() {
+    _visibleApps() {
         const showInactive = this._settings.get_boolean('show-inactive');
-        const infos = this._mixer.streams
-            .filter(info => showInactive || info.active)
-            .sort((a, b) => Number(b.active) - Number(a.active) ||
-                a.appName.localeCompare(b.appName) || a.id - b.id);
+        return this._mixer.apps.filter(app => showInactive || app.active);
+    }
 
-        const wanted = new Set(infos.map(info => info.id));
-        for (const [id, row] of this._rows) {
-            if (!wanted.has(id)) {
+    /**
+     * Brings the rows in line with the apps. While the popup is open, rows
+     * that stay are updated in place and keep their position, so nothing
+     * jumps around under the pointer; `reorder` sorts them again.
+     */
+    _syncApps(reorder = !this.menu.isOpen) {
+        const apps = this._visibleApps();
+        const wanted = new Set(apps.map(app => app.key));
+        let sameSet = wanted.size === this._rows.size;
+        for (const [key, row] of this._rows) {
+            if (!wanted.has(key)) {
                 row.destroy();
-                this._rows.delete(id);
+                this._rows.delete(key);
+                sameSet = false;
             }
         }
 
-        infos.forEach((info, position) => {
-            let row = this._rows.get(info.id);
+        if (reorder || !sameSet) {
+            const names = new Map(apps.map(app => [app.key, this._lookup.find(app).name]));
+            apps.sort((a, b) => Number(b.active) - Number(a.active) ||
+                names.get(a.key).localeCompare(names.get(b.key)) ||
+                a.key.localeCompare(b.key));
+        }
+
+        apps.forEach((app, position) => {
+            let row = this._rows.get(app.key);
             if (!row) {
-                row = this._createRow(info);
-                this._rows.set(info.id, row);
+                row = this._createRow(app.key);
+                this._rows.set(app.key, row);
                 this._streamSection.addMenuItem(row, position);
-            } else {
+            } else if (reorder || !sameSet) {
                 this._streamSection.moveMenuItem(row, position);
             }
-            this._updateRow(row, info);
+            this._updateRow(row, app);
         });
 
-        const empty = infos.length === 0;
+        const empty = apps.length === 0;
         this._emptyItem.visible = empty;
         this._scrollView.visible = !empty;
     }
 
-    _createRow(info) {
+    _createRow(key) {
         const row = new VolumeRow();
         row.connect('volume-changed',
-            (_row, volume) => this._mixer.setVolume(info.id, volume));
+            (_row, volume) => this._mixer.setAppVolume(key, volume));
         row.connect('mute-toggled', () => {
-            const current = this._mixer.streams.find(s => s.id === info.id);
-            if (current)
-                this._mixer.setMute(info.id, !current.muted);
+            const app = this._mixer.app(key);
+            if (app)
+                this._mixer.setAppMute(key, !app.muted);
         });
-        row.connect('key-focus-in',
-            () => ensureActorVisibleInScrollView(this._scrollView, row));
+        row.connect('key-focus-in', () => {
+            ensureActorVisibleInScrollView(this._scrollView, row);
+            // Focus that did not come from the pointer came from the keyboard.
+            if (!row.hover)
+                this._hintItem.visible = true;
+        });
         row.setScrollAdjusts(!this._listOverflows());
         return row;
     }
 
-    _updateRow(row, info) {
-        const app = findApp(info);
-        row.setIcon(app?.get_icon() ?? new Gio.ThemedIcon({
-            names: [info.iconName, 'audio-x-generic'].filter(Boolean),
-        }));
-        row.setLabels(app?.get_name() || info.appName || _('Unknown app'), info.title);
+    _updateRow(row, app) {
+        const {gicon, name} = this._lookup.find(app);
+        row.setIcon(gicon);
+        row.setLabels(name || _('Unknown app'), subtitleFor(app));
         row.setMaximum(this._maxVolume);
-        row.setVolume(info.volume);
-        row.setMuted(info.muted);
-        row.setActive(info.active);
+        row.setVolume(app.volume);
+        row.setMuted(app.muted);
+        row.setActive(app.active);
     }
 
     get _listAdjustment() {
@@ -331,16 +368,6 @@ class SoundMixIndicator extends PanelMenu.Button {
         const adjusts = !this._listOverflows();
         for (const row of this._rows.values())
             row.setScrollAdjusts(adjusts);
-    }
-
-    _onStreamChanged(info) {
-        const row = this._rows.get(info.id);
-        // A paused app may need to appear or disappear; otherwise update in
-        // place so rows never jump around while the popup is in use.
-        if (!row || (!info.active && !this._settings.get_boolean('show-inactive')))
-            this._syncStreams();
-        else
-            this._updateRow(row, info);
     }
 
     _syncEngineState() {
@@ -375,13 +402,13 @@ class SoundMixIndicator extends PanelMenu.Button {
             this._hideMeters();
     }
 
-    _onLevels(peaks) {
+    _onLevels(peaks, outputPeak) {
         if (!this.menu.isOpen || !this._settings.get_boolean('show-meters'))
             return;
-        for (const [id, peak] of peaks) {
-            const row = id === OUTPUT_ID ? this._outputRow : this._rows.get(id);
-            row?.setPeak(peak);
-        }
+        if (outputPeak !== null)
+            this._outputRow.setPeak(outputPeak);
+        for (const [key, peak] of peaks)
+            this._rows.get(key)?.setPeak(peak);
     }
 
     _onOpenChanged(open) {
@@ -390,7 +417,10 @@ class SoundMixIndicator extends PanelMenu.Button {
             this._mixerButton.visible = appSystem.lookup_app(MIXER_APP_ID) !== null;
             this._soundSettingsButton.visible =
                 appSystem.lookup_app(SOUND_SETTINGS_APP_ID) !== null;
-            this._syncStreams();
+            this._syncApps(true);
+            this._listAdjustment.value = 0;
+        } else {
+            this._hintItem.visible = false;
         }
         this._syncLevelWatch();
     }
@@ -427,4 +457,4 @@ class SoundMixIndicator extends PanelMenu.Button {
         else
             osd.show(-1, icon, null, level, this._maxVolume);
     }
-});
+}

@@ -58,7 +58,8 @@
 
 .soundmix-meter {
     height: 3px;
-    margin: 0 8px;
+    /* Lines the meter up with the slider's track. */
+    margin: 0 1px;
     border-radius: 2px;
     background-color: rgba(128, 128, 128, 0.2);
 }
@@ -93,6 +94,12 @@
 .soundmix-status {
     spacing: 10px;
     font-size: 0.9em;
+}
+
+.soundmix-hint {
+    font-size: 0.85em;
+    padding-top: 2px;
+    padding-bottom: 2px;
 }
 
 .soundmix-footer {
