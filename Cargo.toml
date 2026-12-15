@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/soundmixd"]
+# The Qt mixer window has its own lockfile and needs Qt to build.
+exclude = ["mixer"]
 
 [workspace.package]
 version = "0.1.0"

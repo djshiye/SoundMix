@@ -1,1 +1,4 @@
-/target/
+target/
+*.zip
+extension/*/schemas/gschemas.compiled
+.qmlls.ini
