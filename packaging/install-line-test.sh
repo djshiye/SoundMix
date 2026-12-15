@@ -99,12 +99,17 @@ installed() {
         pacman) pacman -Q soundmix >/dev/null 2>&1 ;;
     esac
 }
-# Answers the package manager's own "Is this ok?" the way a person would. `yes` is
-# stopped by a closed pipe when the command ends; that is not a failure.
+# Answers the package manager's own questions the way a person would. dnf and apt ask
+# "Is this ok?" and take "y". pacman also asks which of several packages to take for a
+# dependency ("Enter a number (default=1)"), where "y" is not an answer and it asks again
+# for ever; there a person presses Enter, which is also its yes. `yes` is stopped by a
+# closed pipe when the command ends; that is not a failure.
 answer_yes() {
-    local status
+    local status answer=y
+    if [ "$kind" = pacman ]; then answer=''; fi
     set +o pipefail
-    yes | "$@"
+    # A question nobody answers must end the test, not fill the log until the job is stopped.
+    yes "$answer" | timeout 900 "$@"
     status=$?
     set -o pipefail
     return "$status"
