@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 //
 // One row of the popup: icon, name, subtitle, percentage, slider, level meter
 // and a mute button. Used for every app and for the output device.

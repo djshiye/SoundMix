@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GObject from 'gi://GObject';
@@ -21,7 +21,7 @@ const OUTPUT_ID = 0;
 
 function findApp(info) {
     const appSystem = Shell.AppSystem.get_default();
-    for (const candidate of [info.appKey, info.iconName, info.appName]) {
+    for (const candidate of [info.appId, info.appKey, info.iconName, info.appName]) {
         if (!candidate)
             continue;
         const app = appSystem.lookup_app(`${candidate}.desktop`) ??

@@ -1,5 +1,5 @@
 #!/usr/bin/env -S gjs -m
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 //
 // A stand-in for the SoundMix engine, for working on the UIs without audio.
 // It owns io.github.djshiye.SoundMix on the session bus, serves a few fake

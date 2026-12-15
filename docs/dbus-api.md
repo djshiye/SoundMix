@@ -1,6 +1,8 @@
 # SoundMix D-Bus API (v1) — contract between the Rust daemon and the UIs
 
-Status: **agreed base** (names follow the Rust engine thread's implementation);
+Status: **agreed**. The engine generates the authoritative XML
+(`data/dbus/io.github.djshiye.SoundMix.Mixer1.xml`); this page is the UI side's
+reading of it. Originally: agreed base (names follow the Rust engine thread's implementation);
 the output and level-meter parts are requested additions the UIs treat as optional.
 The Rust daemon owns the implementation; both UIs (GNOME Shell popup and the Qt mixer window) are clients.
 

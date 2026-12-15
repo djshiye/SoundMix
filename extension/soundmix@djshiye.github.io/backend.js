@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 //
 // Where the popup gets its data.
 //
@@ -40,6 +40,7 @@ function clampVolume(v) {
  * @typedef {object} StreamInfo
  * @property {number} id
  * @property {string} appKey
+ * @property {string} appId   desktop-file id without ".desktop"; may be empty
  * @property {string} appName
  * @property {string} iconName
  * @property {string} title
@@ -127,6 +128,7 @@ class GvcSource extends Signals.EventEmitter {
         return {
             id: stream.id,
             appKey: stream.get_application_id() || appName.toLowerCase(),
+            appId: stream.get_application_id() || '',
             appName,
             iconName: stream.get_icon_name() || '',
             title: stream.get_description() || '',
@@ -156,6 +158,7 @@ function streamFromDict(dict) {
     return {
         id: d.id,
         appKey: typeof d.app_key === 'string' && d.app_key ? d.app_key : appName.toLowerCase(),
+        appId: typeof d.app_id === 'string' ? d.app_id : '',
         appName,
         iconName: typeof d.icon_name === 'string' ? d.icon_name : '',
         title: typeof d.title === 'string' ? d.title : '',
