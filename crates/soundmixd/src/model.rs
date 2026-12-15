@@ -144,6 +144,11 @@ pub struct AppIdentity {
 
 pub const FALLBACK_ICON: &str = "audio-x-generic";
 
+/// Icons are always themed names. A path could point anywhere on disk.
+fn themed(name: &str) -> &str {
+    if name.contains('/') { "" } else { name }
+}
+
 /// Combines what the stream says about itself with the matching desktop entry
 /// (if any) into the identity shown to the user.
 #[must_use]
@@ -154,18 +159,20 @@ pub fn resolve_identity(hints: &AppHints, entry: Option<&DesktopMatch>, index: u
         .unwrap_or_else(|| hints.app_id.clone());
 
     // Many apps report their binary name ("spotify", "mpv") as their name;
-    // the desktop entry has the proper one.
-    let name_is_poor = !hints.app_name.chars().any(char::is_uppercase);
+    // the desktop entry has the proper, translated one.
     let app_name = match entry {
-        Some(e) if name_is_poor && !e.name.is_empty() => e.name.clone(),
+        Some(e) if looks_like_a_binary(&hints.app_name, &hints.binary) && !e.name.is_empty() => {
+            e.name.clone()
+        }
         _ => first_non_empty(&[&hints.app_name, &hints.binary, "Unknown app"]),
     };
 
+    // Always a themed icon name, never a file path.
     let icon_name = first_non_empty(&[
-        &hints.icon_name,
-        entry.map_or("", |e| e.icon.as_str()),
-        &app_id,
-        &hints.binary,
+        themed(&hints.icon_name),
+        entry.map_or("", |e| themed(&e.icon)),
+        themed(&app_id),
+        themed(&hints.binary),
         FALLBACK_ICON,
     ]);
 
@@ -182,6 +189,18 @@ pub fn resolve_identity(hints: &AppHints, entry: Option<&DesktopMatch>, index: u
         app_id,
         icon_name,
     }
+}
+
+/// True for names such as `spotify` or `pw-cat`: empty, identical to the
+/// program name, or made only of lower-case ASCII, digits and separators.
+/// Names in scripts without letter case (Chinese, Arabic, ...) are never
+/// treated as binary names.
+fn looks_like_a_binary(name: &str, binary: &str) -> bool {
+    name.is_empty()
+        || name == binary
+        || name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
 }
 
 fn first_non_empty(candidates: &[&str]) -> String {
@@ -282,6 +301,29 @@ mod tests {
         let id = resolve_identity(&hints("", "Firefox", "firefox", "firefox"), Some(&entry), 7);
         assert_eq!(id.app_name, "Firefox");
         assert_eq!(id.app_key, "firefox");
+    }
+
+    #[test]
+    fn names_in_any_script_are_respected() {
+        let entry = DesktopMatch {
+            id: "com.tencent.WeChat".into(),
+            name: "WeChat".into(),
+            icon: String::new(),
+        };
+        for name in ["微信", "تلغرام", "Wechat", "VLC media player"] {
+            let id = resolve_identity(&hints("", name, "", "wechat"), Some(&entry), 1);
+            assert_eq!(id.app_name, name);
+        }
+        for name in ["", "wechat", "pw-cat", "mpv"] {
+            let id = resolve_identity(&hints("", name, "", "wechat"), Some(&entry), 1);
+            assert_eq!(id.app_name, "WeChat", "{name:?}");
+        }
+    }
+
+    #[test]
+    fn icon_is_never_a_path() {
+        let id = resolve_identity(&hints("", "App", "/opt/app/icon.png", "app"), None, 1);
+        assert_eq!(id.icon_name, "app");
     }
 
     #[test]

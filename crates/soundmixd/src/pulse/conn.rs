@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     ffi::CString,
     io::Cursor,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering},
@@ -89,14 +89,19 @@ impl Drop for Conn {
 }
 
 impl Conn {
-    /// Connects to the user's audio server, authenticates and names the client.
+    /// The audio server's socket for this session, if there is one.
+    pub fn default_socket() -> Result<PathBuf, ConnError> {
+        pulseaudio::socket_path_from_env().ok_or(ConnError::NoSocket)
+    }
+
+    /// Connects to an audio server socket, authenticates and names the client.
     pub async fn connect(
+        socket: &Path,
         app_name: &str,
         app_id: &str,
         icon_name: &str,
     ) -> Result<(Self, mpsc::Receiver<Incoming>), ConnError> {
-        let socket = pulseaudio::socket_path_from_env().ok_or(ConnError::NoSocket)?;
-        let stream = UnixStream::connect(&socket).await?;
+        let stream = UnixStream::connect(socket).await?;
         let (read_half, write_half) = stream.into_split();
 
         let shared = Arc::new(Shared::default());
@@ -295,7 +300,10 @@ fn handle_control(
                 }
                 None
             }
-            CommandTag::SubscribeEvent => Some(Incoming::Event(SubscriptionEvent::read(&mut reader, version)?)),
+            CommandTag::SubscribeEvent => Some(Incoming::Event(SubscriptionEvent::read(
+                &mut reader,
+                version,
+            )?)),
             CommandTag::RecordStreamKilled => Some(Incoming::RecordStreamGone(reader.read_u32()?)),
             _ => None,
         };
@@ -349,7 +357,10 @@ mod tests {
     #[test]
     fn peak_is_clamped_and_ignores_garbage() {
         assert_eq!(peak_of(&block(&[4.0])), Some(1.0));
-        assert_eq!(peak_of(&block(&[f32::NAN, 0.25, f32::INFINITY])), Some(0.25));
+        assert_eq!(
+            peak_of(&block(&[f32::NAN, 0.25, f32::INFINITY])),
+            Some(0.25)
+        );
         assert_eq!(peak_of(&[1, 2, 3]), None);
         assert_eq!(peak_of(&[]), None);
     }
@@ -363,7 +374,12 @@ mod tests {
 
         let mut packet = Vec::new();
         protocol::write_ack_message(&mut packet, 7).unwrap_or_else(|_| unreachable!());
-        let result = handle_control(&packet[DESCRIPTOR_SIZE..], protocol::MAX_VERSION, &shared, &incoming);
+        let result = handle_control(
+            &packet[DESCRIPTOR_SIZE..],
+            protocol::MAX_VERSION,
+            &shared,
+            &incoming,
+        );
 
         assert!(result.is_ok());
         assert_eq!(rx.try_recv().ok(), Some(Ok(Vec::new())));
@@ -377,8 +393,14 @@ mod tests {
         let (incoming, _keep) = mpsc::channel(1);
 
         let mut packet = Vec::new();
-        protocol::write_error(&mut packet, 3, &PulseError::NoEntity).unwrap_or_else(|_| unreachable!());
-        let result = handle_control(&packet[DESCRIPTOR_SIZE..], protocol::MAX_VERSION, &shared, &incoming);
+        protocol::write_error(&mut packet, 3, &PulseError::NoEntity)
+            .unwrap_or_else(|_| unreachable!());
+        let result = handle_control(
+            &packet[DESCRIPTOR_SIZE..],
+            protocol::MAX_VERSION,
+            &shared,
+            &incoming,
+        );
 
         assert!(result.is_ok());
         assert_eq!(rx.try_recv().ok(), Some(Err(PulseError::NoEntity)));
@@ -407,7 +429,12 @@ mod tests {
             .unwrap_or_else(|_| unreachable!());
 
         for _ in 0..2 {
-            let _ = handle_control(&packet[DESCRIPTOR_SIZE..], protocol::MAX_VERSION, &shared, &incoming);
+            let _ = handle_control(
+                &packet[DESCRIPTOR_SIZE..],
+                protocol::MAX_VERSION,
+                &shared,
+                &incoming,
+            );
         }
         assert!(shared.overflowed.load(Ordering::Relaxed));
     }

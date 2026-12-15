@@ -14,7 +14,9 @@
     </method>
     <!--
      Sets one stream's volume, `0.0` to `1.5`. Out-of-range values are
-     clamped; NaN and infinities are refused.
+     clamped; NaN and infinities are refused. The change comes back to
+     every client, the caller included, as `StreamChanged`: a UI should
+     ignore that echo while the user is still dragging its slider.
      -->
     <method name="SetVolume">
       <arg name="id" type="u" direction="in"/>
@@ -28,7 +30,9 @@
       <arg name="muted" type="b" direction="in"/>
     </method>
     <!--
-     Sets the volume of every stream of one application.
+     Sets the volume of every stream of one application. Streams with a
+     fixed volume are skipped; the call fails with `NotSupported` only if
+     none of them could be changed.
      -->
     <method name="SetAppVolume">
       <arg name="app_key" type="s" direction="in"/>
@@ -103,6 +107,12 @@
      -->
     <signal name="OutputChanged">
       <arg name="output" type="a{sv}"/>
+    </signal>
+    <!--
+     The list of outputs changed, or a property of one of them did. Call
+     `ListOutputs` for the new state.
+     -->
+    <signal name="OutputsChanged">
     </signal>
     <!--
      `(id, peak 0.0..=1.0)` pairs, at most 30 times a second and only

@@ -16,7 +16,8 @@ OBJ=/io/github/djshiye/SoundMix
 IFACE=$NAME.Mixer1
 pass=0 fail=0
 
-call() { busctl --user call "$NAME" "$OBJ" "$IFACE" "$@" 2>&1; }
+# A refused call is an answer to check, not a reason to stop the script.
+call() { busctl --user call "$NAME" "$OBJ" "$IFACE" "$@" 2>&1 || true; }
 check() { # check "description" "expected regex" "actual"
     if grep -Eq -- "$2" <<<"$3"; then pass=$((pass + 1)); echo "  ok    $1"
     else fail=$((fail + 1)); echo "  FAIL  $1"; echo "        wanted /$2/ got: $3"; fi
@@ -83,12 +84,15 @@ fi
 echo "Meters"
 check "no meter streams while nobody watches" '^0$' "$(pactl list short source-outputs | wc -l)"
 call SetVolume ud "$id" 1.0 >/dev/null
-levels=$(gjs -m "$HERE/watch-levels.js" 2)
-check "levels arrive, at most 30 a second" 'rate=(1[0-9]|2[0-9]|30)\.' "$levels"
+levels=$(gjs -m "$HERE/watch-levels.js" 4 || true)
+# PulseAudio only feeds a new meter when the device's current buffer ends,
+# which can take up to two seconds; PipeWire starts within a tenth.
+check "the first level arrives within 2.5 s" 'first_after=([0-9]{1,3}|1[0-9]{3}|2[0-4][0-9]{2})ms' "$(head -1 <<<"$levels")"
+check "then 20 to 30 levels a second, never more" 'steady=(2[0-9]\.[0-9]|30\.0)/s' "$levels"
 check "the stream has a non-zero peak" "id=$id peak=0\.[0-9]*[1-9]" "$levels"
 sleep 0.3
 check "meters stop when the watcher stops" '^0$' "$(pactl list short source-outputs | wc -l)"
-gjs -m "$HERE/watch-levels.js" 1 leave-rudely >/dev/null; sleep 0.4
+gjs -m "$HERE/watch-levels.js" 1 leave-rudely >/dev/null || true; sleep 0.4
 check "meters stop when the watcher vanishes" '^0$' "$(pactl list short source-outputs | wc -l)"
 
 echo "Lifecycle"

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Turns the SoundMix top-bar extension on, once per person.
+#
+# GNOME does not switch on an extension that a package installed. This runs at login
+# (see the autostart file next to it), turns SoundMix on the first time, and leaves a
+# note so it never does it again: if you switch SoundMix off later, it stays off.
+set -eu
+uuid=soundmix@djshiye.github.io
+state="${XDG_STATE_HOME:-$HOME/.local/state}/soundmix"
+note="$state/extension-turned-on"
+
+[ ! -e "$note" ] || exit 0
+command -v gnome-extensions >/dev/null 2>&1 || exit 0
+# Only once GNOME Shell knows the extension (it reads the list when it starts).
+gnome-extensions info "$uuid" >/dev/null 2>&1 || exit 0
+gnome-extensions enable "$uuid" || exit 0
+mkdir -p "$state"
+: > "$note"

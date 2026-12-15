@@ -14,9 +14,7 @@ use std::{
 
 use futures_util::StreamExt;
 use tokio::sync::{mpsc, oneshot};
-use zbus::{
-    Connection, fdo, interface, message::Header, object_server::SignalEmitter, Variant,
-};
+use zbus::{Connection, Variant, fdo, interface, message::Header, object_server::SignalEmitter};
 
 use crate::{
     engine::{Cmd, EngineError, Event},
@@ -112,11 +110,18 @@ impl Mixer {
     /// and `pid` (u). Clients must ignore keys they do not know.
     #[zbus(out_args("streams"))]
     async fn get_streams(&self) -> Result<Vec<Dict>, Error> {
-        Ok(self.query(Cmd::Streams).await?.iter().map(stream_dict).collect())
+        Ok(self
+            .query(Cmd::Streams)
+            .await?
+            .iter()
+            .map(stream_dict)
+            .collect())
     }
 
     /// Sets one stream's volume, `0.0` to `1.5`. Out-of-range values are
-    /// clamped; NaN and infinities are refused.
+    /// clamped; NaN and infinities are refused. The change comes back to
+    /// every client, the caller included, as `StreamChanged`: a UI should
+    /// ignore that echo while the user is still dragging its slider.
     async fn set_volume(&self, id: u32, volume: f64) -> Result<(), Error> {
         let volume = checked_volume(volume)?;
         self.act(|reply| Cmd::SetVolume { id, volume, reply }).await
@@ -127,18 +132,30 @@ impl Mixer {
         self.act(|reply| Cmd::SetMute { id, muted, reply }).await
     }
 
-    /// Sets the volume of every stream of one application.
+    /// Sets the volume of every stream of one application. Streams with a
+    /// fixed volume are skipped; the call fails with `NotSupported` only if
+    /// none of them could be changed.
     async fn set_app_volume(&self, app_key: &str, volume: f64) -> Result<(), Error> {
         checked_text("app_key", app_key)?;
         let (volume, app_key) = (checked_volume(volume)?, app_key.to_owned());
-        self.act(|reply| Cmd::SetAppVolume { app_key, volume, reply }).await
+        self.act(|reply| Cmd::SetAppVolume {
+            app_key,
+            volume,
+            reply,
+        })
+        .await
     }
 
     /// Mutes or unmutes every stream of one application.
     async fn set_app_mute(&self, app_key: &str, muted: bool) -> Result<(), Error> {
         checked_text("app_key", app_key)?;
         let app_key = app_key.to_owned();
-        self.act(|reply| Cmd::SetAppMute { app_key, muted, reply }).await
+        self.act(|reply| Cmd::SetAppMute {
+            app_key,
+            muted,
+            reply,
+        })
+        .await
     }
 
     /// The default output device, with the keys `name` (s), `description`
@@ -156,13 +173,19 @@ impl Mixer {
     /// Every output device, in the same format as `GetOutput`.
     #[zbus(out_args("outputs"))]
     async fn list_outputs(&self) -> Result<Vec<Dict>, Error> {
-        Ok(self.query(Cmd::Outputs).await?.iter().map(output_dict).collect())
+        Ok(self
+            .query(Cmd::Outputs)
+            .await?
+            .iter()
+            .map(output_dict)
+            .collect())
     }
 
     /// Sets the default output's volume, `0.0` to `1.5`.
     async fn set_output_volume(&self, volume: f64) -> Result<(), Error> {
         let volume = checked_volume(volume)?;
-        self.act(|reply| Cmd::SetOutputVolume { volume, reply }).await
+        self.act(|reply| Cmd::SetOutputVolume { volume, reply })
+            .await
     }
 
     /// Mutes or unmutes the default output.
@@ -175,7 +198,8 @@ impl Mixer {
         checked_text("name", name)?;
         let name = CString::new(name)
             .map_err(|_| Error::InvalidArgs("name must not contain NUL".to_owned()))?;
-        self.act(|reply| Cmd::SetDefaultOutput { name, reply }).await
+        self.act(|reply| Cmd::SetDefaultOutput { name, reply })
+            .await
     }
 
     /// Starts or stops `Levels` signals for the calling client. Meters run
@@ -194,7 +218,9 @@ impl Mixer {
             let mut watchers = lock(&self.watchers);
             if enable {
                 if watchers.len() >= MAX_WATCHERS && !watchers.contains(&sender) {
-                    return Err(Error::Failed("too many clients are watching levels".to_owned()));
+                    return Err(Error::Failed(
+                        "too many clients are watching levels".to_owned(),
+                    ));
                 }
                 watchers.insert(sender);
             } else {
@@ -241,6 +267,11 @@ impl Mixer {
     /// The default output changed, or its volume or mute state did.
     #[zbus(signal)]
     async fn output_changed(emitter: &SignalEmitter<'_>, output: Dict) -> zbus::Result<()>;
+
+    /// The list of outputs changed, or a property of one of them did. Call
+    /// `ListOutputs` for the new state.
+    #[zbus(signal)]
+    async fn outputs_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
     /// `(id, peak 0.0..=1.0)` pairs, at most 30 times a second and only
     /// while a client is watching. Id 0 is the default output.
@@ -291,14 +322,22 @@ pub async fn serve(cmds: mpsc::Sender<Cmd>) -> zbus::Result<(Connection, Watcher
 }
 
 /// Forwards engine events as D-Bus signals until the engine stops.
-pub async fn pump_events(connection: Connection, mut events: mpsc::Receiver<Event>) -> zbus::Result<()> {
+pub async fn pump_events(
+    connection: Connection,
+    mut events: mpsc::Receiver<Event>,
+) -> zbus::Result<()> {
     let emitter = SignalEmitter::new(&connection, OBJECT_PATH)?;
     while let Some(event) = events.recv().await {
         let sent = match event {
             Event::StreamAdded(stream) => Mixer::stream_added(&emitter, stream_dict(&stream)).await,
-            Event::StreamChanged(stream) => Mixer::stream_changed(&emitter, stream_dict(&stream)).await,
+            Event::StreamChanged(stream) => {
+                Mixer::stream_changed(&emitter, stream_dict(&stream)).await
+            }
             Event::StreamRemoved(id) => Mixer::stream_removed(&emitter, id).await,
-            Event::OutputChanged(output) => Mixer::output_changed(&emitter, output_dict(&output)).await,
+            Event::OutputChanged(output) => {
+                Mixer::output_changed(&emitter, output_dict(&output)).await
+            }
+            Event::OutputsChanged => Mixer::outputs_changed(&emitter).await,
             Event::Levels(peaks) => Mixer::levels(&emitter, peaks).await,
         };
         sent?;
@@ -313,7 +352,9 @@ pub async fn reap_watchers(
     cmds: mpsc::Sender<Cmd>,
 ) -> zbus::Result<()> {
     let bus = fdo::DBusProxy::new(&connection).await?;
-    let mut changes = bus.receive_name_owner_changed().await?;
+    // Only "a name lost its owner" (empty new owner) is delivered: the bus
+    // filters the rest, so other apps coming and going never wake us.
+    let mut changes = bus.receive_name_owner_changed_with_args(&[(2, "")]).await?;
     while let Some(change) = changes.next().await {
         let Ok(args) = change.args() else { continue };
         if args.new_owner().is_some() {
@@ -336,7 +377,10 @@ mod tests {
 
     #[test]
     fn volumes_are_validated() {
-        assert!(matches!(checked_volume(f64::NAN), Err(Error::InvalidArgs(_))));
+        assert!(matches!(
+            checked_volume(f64::NAN),
+            Err(Error::InvalidArgs(_))
+        ));
         assert!(matches!(checked_volume(0.5), Ok(v) if (v - 0.5).abs() < f64::EPSILON));
         assert!(matches!(checked_volume(9.0), Ok(v) if (v - 1.5).abs() < f64::EPSILON));
     }
@@ -370,7 +414,10 @@ mod tests {
         if std::env::var_os("SOUNDMIX_BLESS").is_some() {
             std::fs::write(path, &xml).unwrap_or_else(|e| unreachable!("{e}"));
         }
-        assert_eq!(std::fs::read_to_string(path).ok().as_deref(), Some(xml.as_str()));
+        assert_eq!(
+            std::fs::read_to_string(path).ok().as_deref(),
+            Some(xml.as_str())
+        );
     }
 
     #[test]
@@ -391,7 +438,18 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(
             keys,
-            ["active", "app_id", "app_key", "app_name", "icon_name", "id", "muted", "pid", "title", "volume"]
+            [
+                "active",
+                "app_id",
+                "app_key",
+                "app_name",
+                "icon_name",
+                "id",
+                "muted",
+                "pid",
+                "title",
+                "volume"
+            ]
         );
     }
 }

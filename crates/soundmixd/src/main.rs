@@ -54,7 +54,10 @@ fn main() -> ExitCode {
         .init();
 
     // One thread is plenty: the daemon only reacts to events.
-    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
         Ok(runtime) => runtime,
         Err(error) => {
             tracing::error!(%error, "could not start the async runtime");
@@ -75,7 +78,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (event_tx, event_rx) = mpsc::channel(256);
 
     let (connection, watchers) = dbus::serve(cmd_tx.clone()).await?;
-    tracing::info!(name = dbus::BUS_NAME, version = env!("CARGO_PKG_VERSION"), "serving on the session bus");
+    tracing::info!(
+        name = dbus::BUS_NAME,
+        version = env!("CARGO_PKG_VERSION"),
+        "serving on the session bus"
+    );
 
     let engine = tokio::spawn(engine::Engine::new(cmd_rx, event_tx).run());
     let pump = tokio::spawn(dbus::pump_events(connection.clone(), event_rx));

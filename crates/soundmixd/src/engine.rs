@@ -9,6 +9,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     ffi::CString,
+    path::PathBuf,
     time::Duration,
 };
 
@@ -39,12 +40,20 @@ const APP_ICON: &str = "audio-volume-high";
 
 /// Meter refresh ceiling: at most this many `Levels` signals per second.
 const LEVELS_PER_SECOND: u32 = 30;
+/// A lookup miss may trigger a fresh scan of the desktop entries (a new app
+/// was installed), at most this often.
+const RESCAN_INTERVAL: Duration = Duration::from_secs(30);
 /// Rate of the server-side peak streams. Far above the signal rate on
 /// purpose: PipeWire only starts delivering a peak stream after a number of
 /// samples, so at 30 Hz a meter could take seconds to come alive. At 480 Hz
 /// it starts within a tenth of a second and still costs 2 kB/s per stream.
 const METER_SAMPLE_RATE: u32 = 480;
-const LEVELS_INTERVAL: Duration = Duration::from_millis(1000 / LEVELS_PER_SECOND as u64);
+/// Peak samples per packet: one packet per `Levels` period, so a metered
+/// stream wakes the engine about 30 times a second, not 480.
+const METER_FRAGMENT_BYTES: u32 = 4 * (METER_SAMPLE_RATE / LEVELS_PER_SECOND);
+/// Rounded up, so the ceiling is never exceeded.
+const LEVELS_INTERVAL: Duration =
+    Duration::from_micros(1_000_000_u64.div_ceil(LEVELS_PER_SECOND as u64));
 const RECONNECT_MIN: Duration = Duration::from_millis(250);
 const RECONNECT_MAX: Duration = Duration::from_secs(5);
 
@@ -68,13 +77,38 @@ pub enum Cmd {
     Outputs(oneshot::Sender<Vec<OutputInfo>>),
     /// Which audio server answers: `pipewire`, `pulseaudio`, or empty while disconnected.
     Backend(oneshot::Sender<&'static str>),
-    SetVolume { id: u32, volume: f64, reply: Reply<()> },
-    SetMute { id: u32, muted: bool, reply: Reply<()> },
-    SetAppVolume { app_key: String, volume: f64, reply: Reply<()> },
-    SetAppMute { app_key: String, muted: bool, reply: Reply<()> },
-    SetOutputVolume { volume: f64, reply: Reply<()> },
-    SetOutputMute { muted: bool, reply: Reply<()> },
-    SetDefaultOutput { name: CString, reply: Reply<()> },
+    SetVolume {
+        id: u32,
+        volume: f64,
+        reply: Reply<()>,
+    },
+    SetMute {
+        id: u32,
+        muted: bool,
+        reply: Reply<()>,
+    },
+    SetAppVolume {
+        app_key: String,
+        volume: f64,
+        reply: Reply<()>,
+    },
+    SetAppMute {
+        app_key: String,
+        muted: bool,
+        reply: Reply<()>,
+    },
+    SetOutputVolume {
+        volume: f64,
+        reply: Reply<()>,
+    },
+    SetOutputMute {
+        muted: bool,
+        reply: Reply<()>,
+    },
+    SetDefaultOutput {
+        name: CString,
+        reply: Reply<()>,
+    },
     /// Turn live meters on or off. Meters cost nothing while off.
     SetMetering(bool),
 }
@@ -85,6 +119,8 @@ pub enum Event {
     StreamChanged(StreamInfo),
     StreamRemoved(u32),
     OutputChanged(OutputInfo),
+    /// The list of outputs, or a property of one of them, changed.
+    OutputsChanged,
     Levels(Vec<(u32, f64)>),
 }
 
@@ -119,17 +155,37 @@ enum SessionEnd {
     Lost(ConnError),
 }
 
+/// Where the background read of the desktop entries stands.
+#[derive(Debug, Clone, Copy)]
+enum Scan {
+    /// Tests never read the machine's desktop entries.
+    #[cfg(test)]
+    Off,
+    Idle {
+        last: Option<Instant>,
+    },
+    Running,
+}
+
 #[derive(Debug)]
 pub struct Engine {
     cmds: mpsc::Receiver<Cmd>,
     events: mpsc::Sender<Event>,
+    /// Test hook: connect here instead of the session's audio server.
+    socket: Option<PathBuf>,
     desktop: DesktopIndex,
+    /// Desktop entries are read on a blocking thread and arrive here.
+    scans_tx: mpsc::Sender<DesktopIndex>,
+    scans_rx: mpsc::Receiver<DesktopIndex>,
+    scan: Scan,
+    online: bool,
     /// Keyed by the audio server's stream index.
     streams: BTreeMap<u32, Tracked>,
     sinks: BTreeMap<u32, Sink>,
     default_sink: Option<String>,
     backend: &'static str,
     last_output: Option<OutputInfo>,
+    last_outputs: Vec<OutputInfo>,
     metering: bool,
     /// Keyed by level id (stream id, or 0 for the output).
     meters: HashMap<u32, Meter>,
@@ -151,15 +207,22 @@ const fn index_of(id: u32) -> Option<u32> {
 impl Engine {
     #[must_use]
     pub fn new(cmds: mpsc::Receiver<Cmd>, events: mpsc::Sender<Event>) -> Self {
+        let (scans_tx, scans_rx) = mpsc::channel(1);
         Self {
             cmds,
             events,
+            socket: None,
             desktop: DesktopIndex::default(),
+            scans_tx,
+            scans_rx,
+            scan: Scan::Idle { last: None },
+            online: false,
             streams: BTreeMap::new(),
             sinks: BTreeMap::new(),
             default_sink: None,
             backend: "",
             last_output: None,
+            last_outputs: Vec::new(),
             metering: false,
             meters: HashMap::new(),
             last_levels: HashMap::new(),
@@ -168,15 +231,32 @@ impl Engine {
         }
     }
 
+    /// An engine for tests: it talks to the given socket and never reads
+    /// the machine's desktop entries.
+    #[cfg(test)]
+    fn for_test(socket: PathBuf, cmds: mpsc::Receiver<Cmd>, events: mpsc::Sender<Event>) -> Self {
+        Self {
+            socket: Some(socket),
+            scan: Scan::Off,
+            ..Self::new(cmds, events)
+        }
+    }
+
     /// Runs until every [`Cmd`] sender is dropped.
     pub async fn run(mut self) {
+        self.request_scan();
         let mut backoff = RECONNECT_MIN;
         loop {
             let connected_at = Instant::now();
             match self.session().await {
                 SessionEnd::Shutdown => return,
+                // Said once per outage, not once per retry.
+                SessionEnd::Lost(error) if self.online => {
+                    self.online = false;
+                    tracing::warn!(%error, "audio server connection lost, reconnecting in the background");
+                }
                 SessionEnd::Lost(error) => {
-                    tracing::warn!(%error, "audio server connection lost, will reconnect");
+                    tracing::debug!(%error, "audio server not reachable yet");
                 }
             }
             self.forget_everything().await;
@@ -191,8 +271,52 @@ impl Engine {
         }
     }
 
+    /// Starts a scan of the desktop entries on a blocking thread, unless one
+    /// is running or the last one is recent. The engine task never reads the
+    /// disk itself.
+    fn request_scan(&mut self) {
+        match self.scan {
+            Scan::Idle { last } if last.is_none_or(|at| at.elapsed() >= RESCAN_INTERVAL) => {}
+            _ => return,
+        }
+        self.scan = Scan::Running;
+        let done = self.scans_tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let _ = done.blocking_send(DesktopIndex::scan());
+        });
+    }
+
+    /// Takes a finished scan and corrects the names and icons it improves.
+    async fn adopt_scan(&mut self, index: DesktopIndex) {
+        self.desktop = index;
+        self.scan = Scan::Idle {
+            last: Some(Instant::now()),
+        };
+
+        let mut changed = Vec::new();
+        for (&index, stream) in &mut self.streams {
+            let entry = self.desktop.lookup(&stream.hints);
+            let identity = resolve_identity(&stream.hints, entry.as_ref(), index);
+            if identity != stream.identity {
+                stream.info.app_key.clone_from(&identity.app_key);
+                stream.info.app_name.clone_from(&identity.app_name);
+                stream.info.app_id.clone_from(&identity.app_id);
+                stream.info.icon_name.clone_from(&identity.icon_name);
+                stream.identity = identity;
+                changed.push(stream.info.clone());
+            }
+        }
+        for info in changed {
+            self.emit(Event::StreamChanged(info)).await;
+        }
+    }
+
     async fn session(&mut self) -> SessionEnd {
-        let (conn, mut incoming) = match Conn::connect(APP_NAME, APP_ID, APP_ICON).await {
+        let socket = match self.socket.clone().map_or_else(Conn::default_socket, Ok) {
+            Ok(socket) => socket,
+            Err(error) => return SessionEnd::Lost(error),
+        };
+        let (conn, mut incoming) = match Conn::connect(&socket, APP_NAME, APP_ID, APP_ICON).await {
             Ok(connected) => connected,
             Err(error) => return SessionEnd::Lost(error),
         };
@@ -203,7 +327,11 @@ impl Engine {
         if let Err(error) = self.resync(&conn).await {
             return SessionEnd::Lost(error);
         }
-        tracing::info!(streams = self.streams.len(), outputs = self.sinks.len(), "connected to the audio server");
+        tracing::info!(
+            streams = self.streams.len(),
+            outputs = self.sinks.len(),
+            "connected to the audio server"
+        );
 
         loop {
             let levels_due = self.levels_due;
@@ -216,6 +344,10 @@ impl Engine {
                     Some(pushed) => self.handle_incoming(&conn, pushed).await,
                     None => Err(ConnError::Closed),
                 },
+                Some(index) = self.scans_rx.recv() => {
+                    self.adopt_scan(index).await;
+                    Ok(())
+                }
                 () = conn.peaks_ready(), if self.metering && levels_due.is_none() => {
                     self.levels_due = Some(self.last_levels_at + LEVELS_INTERVAL);
                     Ok(())
@@ -241,6 +373,7 @@ impl Engine {
         loop {
             tokio::select! {
                 () = tokio::time::sleep_until(deadline) => return true,
+                Some(index) = self.scans_rx.recv() => self.adopt_scan(index).await,
                 cmd = self.cmds.recv() => match cmd {
                     None => return false,
                     Some(Cmd::Streams(reply)) => drop(reply.send(Vec::new())),
@@ -271,6 +404,9 @@ impl Engine {
         self.default_sink = None;
         self.backend = "";
         self.last_output = None;
+        if !std::mem::take(&mut self.last_outputs).is_empty() {
+            self.emit(Event::OutputsChanged).await;
+        }
         for index in gone {
             self.emit(Event::StreamRemoved(id_of(index))).await;
         }
@@ -305,11 +441,19 @@ impl Engine {
                 let targets = self.stream_by_id(id);
                 finish(reply, self.set_stream_mutes(conn, &targets, muted).await)
             }
-            Cmd::SetAppVolume { app_key, volume, reply } => {
+            Cmd::SetAppVolume {
+                app_key,
+                volume,
+                reply,
+            } => {
                 let targets = self.streams_by_app(&app_key);
                 finish(reply, self.set_stream_volumes(conn, &targets, volume).await)
             }
-            Cmd::SetAppMute { app_key, muted, reply } => {
+            Cmd::SetAppMute {
+                app_key,
+                muted,
+                reply,
+            } => {
                 let targets = self.streams_by_app(&app_key);
                 finish(reply, self.set_stream_mutes(conn, &targets, muted).await)
             }
@@ -344,6 +488,8 @@ impl Engine {
             .collect()
     }
 
+    /// Sets the volume of every target that allows it. Streams with a fixed
+    /// volume are skipped; the call only fails if none could be changed.
     async fn set_stream_volumes(
         &self,
         conn: &Conn,
@@ -353,20 +499,23 @@ impl Engine {
         if targets.is_empty() {
             return Err(ConnError::Server(PulseError::NoEntity));
         }
-        for &index in targets {
-            let Some(stream) = self.streams.get(&index) else {
-                continue;
-            };
-            if !stream.writable {
-                return Err(ConnError::Server(PulseError::NotSupported));
-            }
-            conn.ack(Command::SetSinkInputVolume(SetStreamVolumeParams {
+        let writable: Vec<(u32, &Tracked)> = targets
+            .iter()
+            .filter_map(|index| self.streams.get(index).map(|stream| (*index, stream)))
+            .filter(|(_, stream)| stream.writable)
+            .collect();
+        if writable.is_empty() {
+            return Err(ConnError::Server(PulseError::NotSupported));
+        }
+        let mut outcome = Applied::default();
+        for (index, stream) in writable {
+            let set = Command::SetSinkInputVolume(SetStreamVolumeParams {
                 index,
                 volume: channel_volume(&scale_raw(&stream.raw, volume)),
-            }))
-            .await?;
+            });
+            outcome.record(conn.ack(set).await)?;
         }
-        Ok(())
+        outcome.finish()
     }
 
     async fn set_stream_mutes(
@@ -378,11 +527,12 @@ impl Engine {
         if targets.is_empty() {
             return Err(ConnError::Server(PulseError::NoEntity));
         }
+        let mut outcome = Applied::default();
         for &index in targets {
-            conn.ack(Command::SetSinkInputMute(SetStreamMuteParams { index, mute }))
-                .await?;
+            let set = Command::SetSinkInputMute(SetStreamMuteParams { index, mute });
+            outcome.record(conn.ack(set).await)?;
         }
-        Ok(())
+        outcome.finish()
     }
 
     fn default_sink(&self) -> Option<(u32, &Sink)> {
@@ -434,7 +584,16 @@ impl Engine {
         match pushed {
             Incoming::RecordStreamGone(channel) => {
                 tracing::debug!(channel, "meter closed by the audio server");
-                self.meters.retain(|_, meter| meter.channel != channel);
+                let closed: Vec<u32> = self
+                    .meters
+                    .iter()
+                    .filter(|(_, meter)| meter.channel == channel)
+                    .map(|(&id, _)| id)
+                    .collect();
+                for id in closed {
+                    self.meters.remove(&id);
+                    self.let_level_fall(id);
+                }
                 conn.forget_peaks(channel);
                 Ok(())
             }
@@ -449,7 +608,9 @@ impl Engine {
                     (Facility::SinkInput, Change::Removed, Some(index)) => {
                         self.remove_stream(index).await;
                     }
-                    (Facility::SinkInput, _, Some(index)) => self.refresh_stream(conn, index).await?,
+                    (Facility::SinkInput, _, Some(index)) => {
+                        self.refresh_stream(conn, index).await?;
+                    }
                     (Facility::Sink, Change::Removed, Some(index)) => {
                         self.sinks.remove(&index);
                     }
@@ -501,7 +662,10 @@ impl Engine {
     }
 
     async fn refresh_stream(&mut self, conn: &Conn, index: u32) -> Result<(), ConnError> {
-        match optional(conn.request::<SinkInputInfo>(Command::GetSinkInputInfo(index)).await)? {
+        match optional(
+            conn.request::<SinkInputInfo>(Command::GetSinkInputInfo(index))
+                .await,
+        )? {
             Some(input) => self.store_stream(&input).await,
             None => self.remove_stream(index).await,
         }
@@ -522,7 +686,10 @@ impl Engine {
         }
 
         let hints = AppHints {
-            app_id: first_prop(&input.props, &[c"application.id", c"pipewire.access.portal.app_id"]),
+            app_id: first_prop(
+                &input.props,
+                &[c"application.id", c"pipewire.access.portal.app_id"],
+            ),
             app_name: prop(&input.props, Prop::ApplicationName),
             icon_name: prop(&input.props, Prop::ApplicationIconName),
             binary: prop(&input.props, Prop::ApplicationProcessBinary),
@@ -533,11 +700,20 @@ impl Engine {
             Some(known) if known.hints == hints => known.identity.clone(),
             _ => {
                 let entry = self.desktop.lookup(&hints);
+                if entry.is_none() {
+                    // Perhaps the app was installed after the last scan.
+                    self.request_scan();
+                }
                 resolve_identity(&hints, entry.as_ref(), input.index)
             }
         };
 
-        let raw: Vec<u32> = input.cvolume.channels().iter().map(Volume::as_u32).collect();
+        let raw: Vec<u32> = input
+            .cvolume
+            .channels()
+            .iter()
+            .map(Volume::as_u32)
+            .collect();
         let info = StreamInfo {
             id: id_of(input.index),
             app_key: identity.app_key.clone(),
@@ -548,7 +724,9 @@ impl Engine {
             volume: ui_volume(&raw),
             muted: input.muted,
             active: !input.corked,
-            pid: prop(&input.props, Prop::ApplicationProcessId).parse().unwrap_or(0),
+            pid: prop(&input.props, Prop::ApplicationProcessId)
+                .parse()
+                .unwrap_or(0),
         };
         let tracked = Tracked {
             info: info.clone(),
@@ -582,7 +760,8 @@ impl Engine {
             .unwrap_or_default();
         let info = OutputInfo {
             is_default: self.default_sink.as_deref() == Some(name.as_str()),
-            icon_name: output_icon(&prop(&sink.props, Prop::DeviceFormFactor), &port, &name).to_owned(),
+            icon_name: output_icon(&prop(&sink.props, Prop::DeviceFormFactor), &port, &name)
+                .to_owned(),
             volume: ui_volume(&raw),
             muted: sink.muted,
             name,
@@ -623,8 +802,8 @@ impl Engine {
         }
     }
 
-    /// Emits `OutputChanged` if the default output differs from what clients
-    /// were last told.
+    /// Tells clients what changed about the outputs since they last heard:
+    /// `OutputChanged` for the default one, `OutputsChanged` for the list.
     async fn announce_output(&mut self) {
         let current = self.default_sink().map(|(_, sink)| sink.info.clone());
         if current != self.last_output {
@@ -632,6 +811,11 @@ impl Engine {
             if let Some(output) = current {
                 self.emit(Event::OutputChanged(output)).await;
             }
+        }
+        let all: Vec<OutputInfo> = self.sinks.values().map(|sink| sink.info.clone()).collect();
+        if all != self.last_outputs {
+            self.last_outputs = all;
+            self.emit(Event::OutputsChanged).await;
         }
     }
 
@@ -651,7 +835,10 @@ impl Engine {
             }
             for (&index, stream) in &self.streams {
                 if stream.info.active
-                    && let Some(monitor) = self.sinks.get(&stream.sink_index).and_then(|s| s.monitor_source)
+                    && let Some(monitor) = self
+                        .sinks
+                        .get(&stream.sink_index)
+                        .and_then(|s| s.monitor_source)
                 {
                     wanted.insert(stream.info.id, (stream.sink_index, monitor, Some(index)));
                 }
@@ -670,10 +857,7 @@ impl Engine {
                 // The stream may already be gone on the server: that is fine.
                 optional(conn.ack(Command::DeleteRecordStream(meter.channel)).await)?;
             }
-            // Let watchers see the meter fall to zero.
-            if self.metering && self.last_levels.get(&id).is_some_and(|&v| v > 0.0) {
-                self.levels_due.get_or_insert(self.last_levels_at + LEVELS_INTERVAL);
-            }
+            self.let_level_fall(id);
         }
         if !self.metering {
             self.last_levels.clear();
@@ -685,12 +869,20 @@ impl Engine {
                 continue;
             }
             match conn
-                .request::<CreateRecordStreamReply>(Command::CreateRecordStream(meter_params(monitor, input)))
+                .request::<CreateRecordStreamReply>(Command::CreateRecordStream(meter_params(
+                    monitor, input,
+                )))
                 .await
             {
                 Ok(created) => {
                     tracing::debug!(id, channel = created.channel, "meter opened");
-                    self.meters.insert(id, Meter { channel: created.channel, sink_index });
+                    self.meters.insert(
+                        id,
+                        Meter {
+                            channel: created.channel,
+                            sink_index,
+                        },
+                    );
                 }
                 Err(ConnError::Server(error)) => {
                     tracing::debug!(id, ?error, "could not meter this stream");
@@ -699,6 +891,15 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// A meter that closes while it shows a level must not freeze there:
+    /// schedule one more `Levels` signal, which reports it as zero.
+    fn let_level_fall(&mut self, id: u32) {
+        if self.metering && self.last_levels.get(&id).is_some_and(|&level| level > 0.0) {
+            self.levels_due
+                .get_or_insert(self.last_levels_at + LEVELS_INTERVAL);
+        }
     }
 
     /// Sends the peaks gathered since the last flush as one `Levels` signal.
@@ -720,8 +921,11 @@ impl Engine {
                 .filter(|(id, level)| **level > 0.0 && !self.meters.contains_key(id))
                 .map(|(&id, _)| (id, 0.0)),
         );
-        levels.retain(|(id, level)| *level > 0.0 || self.last_levels.get(id).is_some_and(|&l| l > 0.0));
-        self.last_levels.retain(|id, _| self.meters.contains_key(id));
+        levels.retain(|(id, level)| {
+            *level > 0.0 || self.last_levels.get(id).is_some_and(|&l| l > 0.0)
+        });
+        self.last_levels
+            .retain(|id, _| self.meters.contains_key(id));
         for &(id, level) in &levels {
             if self.meters.contains_key(&id) {
                 self.last_levels.insert(id, level);
@@ -755,6 +959,37 @@ fn finish(reply: Reply<()>, outcome: Result<(), ConnError>) -> Result<(), ConnEr
     };
     let _ = reply.send(answer);
     fatal.map_or(Ok(()), Err)
+}
+
+/// The result of applying one change to several streams. Every stream is
+/// tried. The change counts as done if it reached at least one of them;
+/// otherwise the caller gets the server's first refusal.
+#[derive(Debug, Default)]
+struct Applied {
+    changed: bool,
+    refusal: Option<PulseError>,
+}
+
+impl Applied {
+    /// Notes one stream's outcome. Only a failure of the connection itself
+    /// is returned: it ends the whole attempt.
+    fn record(&mut self, outcome: Result<(), ConnError>) -> Result<(), ConnError> {
+        match outcome {
+            Ok(()) => self.changed = true,
+            Err(ConnError::Server(refusal)) => {
+                self.refusal.get_or_insert(refusal);
+            }
+            Err(fatal) => return Err(fatal),
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<(), ConnError> {
+        match self.refusal {
+            Some(refusal) if !self.changed => Err(ConnError::Server(refusal)),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Maps "the server says this object does not exist" to `None`: objects
@@ -821,7 +1056,7 @@ fn meter_params(monitor_source: u32, sink_input: Option<u32>) -> RecordStreamPar
         source_index: Some(monitor_source),
         source_name: None,
         buffer_attr: BufferAttr {
-            fragment_size: 4,
+            fragment_size: METER_FRAGMENT_BYTES,
             ..BufferAttr::default()
         },
         flags: StreamFlags {
@@ -840,6 +1075,11 @@ fn meter_params(monitor_source: u32, sink_input: Option<u32>) -> RecordStreamPar
         formats: Vec::new(),
     }
 }
+
+#[cfg(test)]
+mod fake_server;
+#[cfg(test)]
+mod scenario_tests;
 
 #[cfg(test)]
 mod tests {
@@ -864,10 +1104,16 @@ mod tests {
     #[test]
     fn output_icons() {
         assert_eq!(output_icon("headphone", "", ""), "audio-headphones");
-        assert_eq!(output_icon("", "analog-output-headphones", ""), "audio-headphones");
+        assert_eq!(
+            output_icon("", "analog-output-headphones", ""),
+            "audio-headphones"
+        );
         assert_eq!(output_icon("headset", "headphone", ""), "audio-headset");
         assert_eq!(output_icon("", "hdmi-output-0", ""), "video-display");
-        assert_eq!(output_icon("internal", "analog-output-speaker", ""), "audio-speakers");
+        assert_eq!(
+            output_icon("internal", "analog-output-speaker", ""),
+            "audio-speakers"
+        );
     }
 
     #[test]
@@ -886,7 +1132,7 @@ mod tests {
         let params = meter_params(9, Some(3));
         assert!(params.flags.peak_detect);
         assert_eq!(params.sample_spec.channels, 1);
-        assert_eq!(params.buffer_attr.fragment_size, 4);
+        assert_eq!(params.buffer_attr.fragment_size, 64);
         assert_eq!(params.direct_on_input_index, Some(3));
     }
 }

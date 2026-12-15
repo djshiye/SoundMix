@@ -1,0 +1,32 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    # The apt source that `apt upgrade` updates from, and the pin that lets only
+    # soundmix through. They are not conffiles, so `apt remove` can take them away
+    # together with the key they name. The rules:
+    #  - a file with the same entries as ours (comments aside, such as the one made by
+    #    hand from the README before the first install) is kept up to date with ours;
+    #  - a file you changed (or turned off with "Enabled: no") is left as you made it;
+    #  - a missing file is only put back at the first install or where we took it away
+    #    ourselves (an earlier `apt remove`): a file you deleted stays deleted.
+    removed_mark=/var/lib/soundmix/apt-entry-removed
+    entries() { sed -e 's/[[:space:]]*$//' -e '/^#/d' -e '/^$/d' "$1"; }
+    for pair in sources.list.d/soundmix.sources preferences.d/soundmix.pref; do
+        f="/etc/apt/$pair"
+        new="/usr/share/soundmix/apt/${pair#*/}"
+        if [ -L "$f" ] || { [ -e "$f" ] && ! [ -f "$f" ]; }; then
+            :                                   # something unusual there: not ours to touch
+        elif [ -f "$f" ]; then
+            if [ "$(entries "$f")" = "$(entries "$new")" ] && ! cmp -s "$f" "$new"; then
+                install -m644 "$new" "$f"
+            fi
+        elif [ -z "${2:-}" ] || [ -e "$removed_mark" ]; then
+            install -Dm644 "$new" "$f"
+        fi
+    done
+    rm -f "$removed_mark"
+    rmdir /var/lib/soundmix 2>/dev/null || :
+fi
+command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q /usr/share/icons/hicolor 2>/dev/null || :
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications 2>/dev/null || :
+exit 0

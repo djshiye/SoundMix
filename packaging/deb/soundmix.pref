@@ -1,0 +1,9 @@
+# Only the soundmix package is ever taken from the SoundMix repository,
+# whatever else appears there.
+Package: *
+Pin: release o=SoundMix
+Pin-Priority: -1
+
+Package: soundmix
+Pin: release o=SoundMix
+Pin-Priority: 500
