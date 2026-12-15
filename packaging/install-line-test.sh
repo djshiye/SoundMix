@@ -1,0 +1,177 @@
+#!/bin/bash
+# Proves that the one-line install command in the README works on a clean system, and
+# that the package manager is left set up to bring updates.
+#
+#   packaging/install-line-test.sh dnf|apt|pacman PACKAGE_FILE
+#
+# Run as root in a throwaway container of the matching Linux (it installs things and
+# changes the package manager's configuration). It never touches the real repository:
+#  1. makes a throwaway signing key and a signed repository holding PACKAGE_FILE,
+#     laid out and signed exactly like the real one (packaging/soundmix-sign);
+#  2. serves it on this machine;
+#  3. takes the install line from README.md and changes only two things in it: the
+#     website address (to this machine) and the key fingerprint (to the throwaway key);
+#  4. runs the line UNCHANGED in its fingerprint first: it must refuse the throwaway
+#     key and leave nothing behind;
+#  5. runs the adjusted line: the package must install, with every signature checked;
+#  6. points the repository entry that the package installed at the same test site and
+#     asks the package manager for it: that is the path every later update takes.
+set -euo pipefail
+
+kind="$1"
+package="$(realpath "$2")"
+here="$(cd "$(dirname "$0")/.." && pwd)"
+real_site=https://djshiye.github.io/SoundMix
+real_fpr=D49A308168257FDBF9D5AE14BD1AC1C6F56A7252
+test_site=http://127.0.0.1:8765
+work="$(mktemp -d)"
+site="$work/site"
+export GNUPGHOME="$work/gnupg"
+mkdir -p "$site" "$GNUPGHOME"
+chmod 700 "$GNUPGHOME"
+
+say() { printf '\n== %s\n' "$*"; }
+die() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+
+# ---- the line under test -------------------------------------------------------------
+line="$(awk -v k="$kind" '$0 == "<!-- install-line: " k " -->" { f = 1; next } f && /^```sh$/ { getline; print; exit }' "$here/README.md")"
+[ -n "$line" ] || die "README.md has no install line for $kind"
+say "The README's install line for $kind"
+printf '%s\n' "$line"
+# One line, and none of the shortcuts that would make it unsafe.
+[ "$(printf '%s\n' "$line" | wc -l)" -eq 1 ] || die "the install command is not a single line"
+for bad in '| *sh' '| *bash' 'trusted=yes' 'nogpgcheck' 'allow-unauthenticated' 'allow-insecure' 'SigLevel = Never' 'SigLevel = Optional' 'gpgcheck=0' ' -k ' '--insecure' 'no-check-certificate'; do
+    if grep -Eq -- "$bad" <<<"$line"; then die "the install line contains '$bad'"; fi
+done
+grep -q "$real_fpr" <<<"$line" || die "the install line does not check the key's fingerprint"
+grep -q "$real_site" <<<"$line" || die "the install line does not use $real_site"
+
+# ---- a throwaway key and a signed repository -----------------------------------------
+say "A throwaway signing key and a signed test repository"
+gpg --batch --quiet --passphrase '' --quick-gen-key 'SoundMix install test (throwaway)' rsa3072 sign never
+fpr="$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')"
+[ "${#fpr}" -eq 40 ] || die "no throwaway key"
+[ "$fpr" != "$real_fpr" ] || die "impossible"
+gpg --batch --armor --export-options export-minimal --export "$fpr" > "$site/RPM-GPG-KEY-soundmix"
+sign() { gpg --batch --quiet --yes -u "$fpr" --digest-algo SHA512 "$@"; }
+
+case "$kind" in
+    dnf)
+        mkdir -p "$site/rpms"
+        cp "$package" "$site/rpms/"
+        rpmsign --define "_openpgp_sign_id $fpr" --define "_gpg_name $fpr" --addsign "$site"/rpms/*.rpm >/dev/null
+        createrepo_c --quiet "$site/rpms"
+        sign --armor --detach-sign "$site/rpms/repodata/repomd.xml"
+        ;;
+    apt)
+        mkdir -p "$site/apt"
+        cp "$package" "$site/apt/"
+        SOURCE_DATE_EPOCH="$(date +%s)" python3 -I "$here/packaging/repo_index.py" apt "$site/apt"
+        sign --clearsign -o "$site/apt/InRelease" "$site/apt/Release"
+        sign --armor --detach-sign -o "$site/apt/Release.gpg" "$site/apt/Release"
+        ;;
+    pacman)
+        mkdir -p "$site/arch"
+        cp "$package" "$site/arch/"
+        for p in "$site"/arch/*.pkg.tar.xz; do sign --detach-sign -o "$p.sig" "$p"; done
+        SOURCE_DATE_EPOCH="$(date +%s)" python3 -I "$here/packaging/repo_index.py" arch "$site/arch" soundmix
+        for db in soundmix.db soundmix.db.tar.gz; do sign --detach-sign -o "$site/arch/$db.sig" "$site/arch/$db"; done
+        pacman-key --init >/dev/null 2>&1
+        ;;
+    *) die "unknown kind: $kind" ;;
+esac
+chmod -R a+rX "$work"
+(cd "$site" && exec python3 -I -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1) &
+server=$!
+trap 'kill "$server" 2>/dev/null || true' EXIT
+for _ in $(seq 1 50); do curl -fsS -o /dev/null "$test_site/RPM-GPG-KEY-soundmix" 2>/dev/null && break; sleep 0.1; done
+curl -fsS -o /dev/null "$test_site/RPM-GPG-KEY-soundmix" || die "the test site did not start"
+
+installed() {
+    case "$kind" in
+        dnf) rpm -q soundmix >/dev/null 2>&1 ;;
+        apt) dpkg-query -W -f='${Status}' soundmix 2>/dev/null | grep -q 'install ok installed' ;;
+        pacman) pacman -Q soundmix >/dev/null 2>&1 ;;
+    esac
+}
+# Answers the package manager's own "Is this ok?" the way a person would. `yes` is
+# stopped by a closed pipe when the command ends; that is not a failure.
+answer_yes() {
+    local status
+    set +o pipefail
+    yes | "$@"
+    status=$?
+    set -o pipefail
+    return "$status"
+}
+run_line() { answer_yes bash -c "$1"; }
+
+# ---- 4. a key with the wrong fingerprint is refused ----------------------------------
+say "A key with another fingerprint must be refused"
+wrong="${line//$real_site/$test_site}"          # the test site's key, the REAL fingerprint
+set +e
+out="$(run_line "$wrong" 2>&1)"
+set -e
+printf '%s\n' "$out" | tail -5
+grep -q 'Stopped: not the SoundMix key.' <<<"$out" || die "the line did not stop on a wrong key"
+if installed; then die "soundmix was installed although the key was wrong"; fi
+for left in /etc/pki/rpm-gpg/RPM-GPG-KEY-soundmix /usr/share/keyrings/soundmix.asc \
+            /etc/yum.repos.d/soundmix-setup.repo /etc/apt/sources.list.d/soundmix-setup.sources; do
+    if [ -e "$left" ]; then die "$left was left behind by a refused install"; fi
+done
+if grep -q '^\[soundmix\]' /etc/pacman.conf 2>/dev/null; then die "pacman.conf was changed by a refused install"; fi
+echo "ok: refused, and nothing was changed"
+
+# ---- 5. the real thing -----------------------------------------------------------------
+say "The install line, against the signed test repository"
+good="${wrong//$real_fpr/$fpr}"
+run_line "$good"
+installed || die "soundmix is not installed"
+echo "ok: installed"
+# The temporary setup entries are gone again.
+for left in /etc/yum.repos.d/soundmix-setup.repo /etc/apt/sources.list.d/soundmix-setup.sources; do
+    if [ -e "$left" ]; then die "$left was left behind"; fi
+done
+
+say "The installed package"
+bash "$here/packaging/package-smoke.sh"
+
+# ---- 6. the update path ----------------------------------------------------------------
+say "Updates: the repository entry the package manager keeps"
+case "$kind" in
+    dnf)
+        repo=/etc/yum.repos.d/soundmix.repo
+        grep -q "^baseurl=$real_site/rpms/\$" "$repo" || die "$repo does not point at $real_site"
+        grep -q '^gpgcheck=1$' "$repo" && grep -q '^repo_gpgcheck=1$' "$repo" || die "$repo does not check signatures"
+        # The same entry, pointed at the test site and the test key: dnf must accept the
+        # signed index and offer the package from it.
+        sed -i "s|$real_site|$test_site|" "$repo"
+        install -m644 "$site/RPM-GPG-KEY-soundmix" /etc/pki/rpm-gpg/RPM-GPG-KEY-soundmix
+        answer_yes dnf -q --refresh --repo soundmix repoquery soundmix | tee "$work/offer"
+        grep -q '^soundmix-' "$work/offer" || die "dnf does not see soundmix in the repository"
+        answer_yes dnf --refresh upgrade soundmix 2>&1 | tail -3
+        ;;
+    apt)
+        src=/etc/apt/sources.list.d/soundmix.sources
+        grep -q "^URIs: $real_site/apt/\$" "$src" || die "$src does not point at $real_site"
+        grep -q '^Signed-By: /usr/share/keyrings/soundmix.asc$' "$src" || die "$src does not name the key"
+        sed -i "s|$real_site|$test_site|" "$src"
+        install -m644 "$site/RPM-GPG-KEY-soundmix" /usr/share/keyrings/soundmix.asc
+        apt-get update -o APT::Update::Error-Mode=any 2>&1 | tee "$work/update"
+        if grep -qiE '^(W|E):' "$work/update"; then die "apt did not accept the repository"; fi
+        apt-cache policy soundmix | tee "$work/policy"
+        grep -q "500 $test_site/apt" "$work/policy" || die "apt does not see soundmix in the repository"
+        apt-get -y upgrade 2>&1 | tail -2
+        ;;
+    pacman)
+        grep -A2 '^\[soundmix\]' /etc/pacman.conf | grep -q '^SigLevel = Required DatabaseRequired$' \
+            || die "pacman.conf does not require signatures for [soundmix]"
+        pacman -Sy
+        pacman -Si soundmix | tee "$work/offer"
+        grep -Eq '^Repository +: soundmix$' "$work/offer" || die "pacman does not see soundmix in the repository"
+        answer_yes pacman -Syu 2>&1 | tail -2
+        ;;
+esac
+installed || die "soundmix is gone after an update"
+echo
+echo "PASS: the $kind install line works, refuses a wrong key, and leaves updates set up"
