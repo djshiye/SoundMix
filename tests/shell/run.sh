@@ -12,6 +12,7 @@
 #   SOUNDMIX_TEST_SCHEME=light            light style (default: dark)
 #   SOUNDMIX_TEST_HIGH_CONTRAST=1         high contrast
 #   SOUNDMIX_TEST_RTL=1                   right-to-left layout
+#   SOUNDMIX_TEST_ICON_THEME=Yaru         icon theme (for nicer screenshots)
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -36,17 +37,21 @@ chmod 700 "$XDG_RUNTIME_DIR"
 [ -n "${SOUNDMIX_TEST_SHOTS:-}" ] && mkdir -p "$SOUNDMIX_TEST_SHOTS"
 
 pids=()
+# shellcheck disable=SC2317,SC2329  # not dead code: called by the trap below
 cleanup() {
     for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
     rm -rf "$work"
 }
 trap cleanup EXIT
 
-# In a bare container there is no system bus; the shell wants one.
-if [ ! -S /run/dbus/system_bus_socket ] && [ "$(id -u)" = 0 ]; then
-    mkdir -p /run/dbus
-    dbus-daemon --system --fork --print-pid > "$work/system-bus.pid"
-    pids+=("$(cat "$work/system-bus.pid")")
+# The shell wants a system bus. A bare container has none (or a dead socket
+# left over from an earlier one), so it gets a private, empty stand-in.
+if ! gdbus call --system --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.GetId > /dev/null 2>&1; then
+    export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$work/system-bus"
+    dbus-daemon --session --address="$DBUS_SYSTEM_BUS_ADDRESS" --nofork --nopidfile &
+    pids+=($!)
+    for _ in $(seq 50); do [ -S "$work/system-bus" ] && break; sleep 0.1; done
 fi
 
 # The shell asks systemd-logind about the session whenever /run/systemd/seats
@@ -81,6 +86,11 @@ gsettings set org.gnome.shell disable-user-extensions false
 gsettings set org.gnome.shell welcome-dialog-last-shown-version 999
 gsettings set org.gnome.desktop.interface color-scheme "prefer-${SOUNDMIX_TEST_SCHEME:-dark}"
 gsettings set org.gnome.desktop.interface enable-animations false
+# No banners: a notice from the session itself must not cover a screenshot.
+gsettings set org.gnome.desktop.notifications show-banners false
+if [ -n "${SOUNDMIX_TEST_ICON_THEME:-}" ]; then
+    gsettings set org.gnome.desktop.interface icon-theme "$SOUNDMIX_TEST_ICON_THEME"
+fi
 if [ -n "${SOUNDMIX_TEST_HIGH_CONTRAST:-}" ]; then
     gsettings set org.gnome.desktop.a11y.interface high-contrast true
 fi

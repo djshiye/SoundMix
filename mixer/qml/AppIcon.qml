@@ -1,24 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
-// An app's icon from the system icon theme, with a friendly coloured initial
-// when the theme has nothing for it.
+// An app's icon, with a friendly coloured initial when the icon theme has
+// nothing for it. The icon file is found on the Rust side (src/icons.rs).
 import QtQuick
-import QtQuick.Controls.impl as Impl
 
 Item {
     id: root
 
-    property string iconName: ""
+    property url source: ""
     property string appName: ""
     implicitWidth: 48
     implicitHeight: 48
 
-    readonly property bool found: themed.status === Image.Ready && themed.implicitWidth > 0
+    readonly property bool found: themed.status === Image.Ready
 
-    Impl.IconImage {
+    Image {
         id: themed
         anchors.fill: parent
-        name: root.iconName
-        sourceSize: Qt.size(root.width, root.height)
+        source: root.source
+        // Sharp on high-resolution displays, for bitmaps and vectors alike.
+        sourceSize: Qt.size(Math.round(root.width * Screen.devicePixelRatio),
+                            Math.round(root.height * Screen.devicePixelRatio))
+        fillMode: Image.PreserveAspectFit
+        asynchronous: true
         visible: root.found
     }
 

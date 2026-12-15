@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The D-Bus side of the mixer window: a client of the SoundMix engine.
 //!
-//! The contract is `docs/dbus-api.md`. Output control and level meters are
-//! optional parts of it; when the engine does not offer them the window simply
-//! hides those features.
+//! The contract is `data/dbus/io.github.djshiye.SoundMix.Mixer1.xml`.
 //!
-//! Nothing received from the bus is trusted: records are size-capped, only
-//! known keys with the expected types are kept, and numbers are range-checked
-//! before they reach the interface.
+//! Nothing received from the bus is trusted: lists are size-capped, only
+//! known keys with the expected types are kept, text is cut to a sane length
+//! and numbers are range-checked before they reach the interface.
 
 use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
@@ -15,23 +13,26 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
 use futures_lite::StreamExt;
-use serde_json::{json, Map, Value};
-use zbus::{fdo, Connection, OwnedVariant, Proxy, Variant};
+use serde_json::{Value, json};
+use zbus::{Connection, OwnedVariant, Proxy, Variant, fdo};
+
+use crate::icons::{self, IconFinder};
+use crate::model::{Levels, MAX_STREAMS, MAX_VOLUME, Stream, Streams};
 
 const BUS_NAME: &str = "io.github.djshiye.SoundMix";
 const OBJECT_PATH: &str = "/io/github/djshiye/SoundMix";
 const INTERFACE: &str = "io.github.djshiye.SoundMix.Mixer1";
 const API_VERSION: u32 = 1;
 
-pub const MAX_VOLUME: f64 = 1.5;
-const MAX_STREAMS: usize = 256;
 const MAX_TEXT: usize = 512;
+/// Icons are drawn at 48 points; this covers a 2x display.
+const ICON_PIXELS: u32 = 96;
 
 /// A request from the window.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Command {
-    SetVolume(u32, f64),
-    SetMute(u32, bool),
+    SetAppVolume(String, f64),
+    SetAppMute(String, bool),
     SetOutputVolume(f64),
     SetOutputMute(bool),
     WatchLevels(bool),
@@ -43,135 +44,80 @@ pub enum Command {
 pub enum Update {
     /// `connecting`, `connected`, `missing` or `outdated`.
     State(&'static str),
-    /// JSON array of stream records.
-    Streams(String),
-    /// JSON object for the output device; empty when the engine has none.
+    /// JSON array with one record per app.
+    Apps(String),
+    /// JSON object for the output device; empty when there is none.
     Output(String),
-    /// JSON array of `[id, peak]`.
+    /// JSON object with the levels to redraw.
     Levels(String),
 }
 
 type Record = HashMap<String, OwnedVariant>;
 
-/// Returns the volume if the engine would accept it.
-pub fn valid_volume(volume: f64) -> Option<f64> {
-    (volume.is_finite() && (0.0..=MAX_VOLUME).contains(&volume)).then_some(volume)
+fn text(record: &Record, key: &str) -> String {
+    match record.get(key).map(|value| &**value) {
+        Some(Variant::Str(text)) => text.as_str().chars().take(MAX_TEXT).collect(),
+        _ => String::new(),
+    }
 }
 
-fn text(value: &Variant<'_>) -> Option<Value> {
-    match value {
-        Variant::Str(s) => Some(Value::from(
-            s.as_str().chars().take(MAX_TEXT).collect::<String>(),
-        )),
+fn volume(record: &Record, key: &str) -> Option<f64> {
+    match record.get(key).map(|value| &**value) {
+        Some(Variant::F64(volume)) if volume.is_finite() => Some(volume.clamp(0.0, MAX_VOLUME)),
         _ => None,
     }
 }
 
-fn volume(value: &Variant<'_>) -> Option<Value> {
-    match value {
-        Variant::F64(v) if v.is_finite() => Some(json!(v.clamp(0.0, MAX_VOLUME))),
+fn flag(record: &Record, key: &str) -> Option<bool> {
+    match record.get(key).map(|value| &**value) {
+        Some(Variant::Bool(flag)) => Some(*flag),
         _ => None,
     }
 }
 
-fn flag(value: &Variant<'_>) -> Option<Value> {
-    match value {
-        Variant::Bool(b) => Some(Value::from(*b)),
-        _ => None,
-    }
+/// Reads a stream record. `None` when it has no usable id.
+pub fn stream_from_record(record: &Record) -> Option<Stream> {
+    let id = match record.get("id").map(|value| &**value) {
+        Some(Variant::U32(id)) => *id,
+        _ => return None,
+    };
+    let app_name = text(record, "app_name");
+    let app_key = Some(text(record, "app_key"))
+        .filter(|key| !key.is_empty())
+        .unwrap_or_else(|| app_name.to_lowercase());
+    Some(Stream {
+        id,
+        app_key,
+        app_name,
+        icon_name: text(record, "icon_name"),
+        title: text(record, "title"),
+        volume: volume(record, "volume").unwrap_or(0.0),
+        muted: flag(record, "muted").unwrap_or(false),
+        active: flag(record, "active").unwrap_or(true),
+    })
 }
 
-/// Keeps the known, well-typed keys of a stream record. `None` without an id.
-pub fn stream_to_json(record: &Record) -> Option<Value> {
-    let mut out = Map::new();
-    for (key, value) in record {
-        let value: &Variant<'_> = value;
-        let converted = match key.as_str() {
-            "id" => match value {
-                Variant::U32(id) => Some(Value::from(*id)),
-                _ => None,
-            },
-            "app_key" | "app_name" | "icon_name" | "title" => text(value),
-            "volume" => volume(value),
-            "muted" | "active" => flag(value),
-            _ => None,
-        };
-        if let Some(converted) = converted {
-            out.insert(key.clone(), converted);
-        }
-    }
-    out.contains_key("id").then_some(Value::Object(out))
+/// Reads an output record. Empty when the engine has no output device.
+pub fn output_to_json(record: &Record) -> String {
+    let Some(volume) = volume(record, "volume") else {
+        return String::new();
+    };
+    let description = Some(text(record, "description"))
+        .filter(|description| !description.is_empty())
+        .unwrap_or_else(|| text(record, "name"));
+    json!({
+        "description": description,
+        "volume": volume,
+        "muted": flag(record, "muted").unwrap_or(false),
+    })
+    .to_string()
 }
 
-/// Keeps the known, well-typed keys of an output record.
-pub fn output_to_json(record: &Record) -> Value {
-    let mut out = Map::new();
-    for (key, value) in record {
-        let value: &Variant<'_> = value;
-        let converted = match key.as_str() {
-            "name" | "description" | "icon_name" => text(value),
-            "volume" => volume(value),
-            "muted" => flag(value),
-            _ => None,
-        };
-        if let Some(converted) = converted {
-            out.insert(key.clone(), converted);
-        }
-    }
-    Value::Object(out)
-}
-
-pub fn levels_to_json(peaks: &[(u32, f64)]) -> String {
-    let pairs: Vec<Value> = peaks
-        .iter()
-        .take(MAX_STREAMS + 1)
-        .filter(|(_, peak)| peak.is_finite())
-        .map(|(id, peak)| json!([id, peak.clamp(0.0, 1.0)]))
-        .collect();
-    Value::Array(pairs).to_string()
-}
-
-/// The stream list, kept in the order the engine announced it.
-#[derive(Default)]
-pub struct Streams(Vec<Value>);
-
-impl Streams {
-    pub fn replace(&mut self, records: &[Record]) {
-        self.0 = records
-            .iter()
-            .filter_map(stream_to_json)
-            .take(MAX_STREAMS)
-            .collect();
-    }
-
-    /// Adds a stream, or replaces the one with the same id.
-    pub fn upsert(&mut self, record: &Record) {
-        let Some(stream) = stream_to_json(record) else {
-            return;
-        };
-        match self.0.iter().position(|s| s["id"] == stream["id"]) {
-            Some(index) => self.0[index] = stream,
-            None if self.0.len() < MAX_STREAMS => self.0.push(stream),
-            None => {}
-        }
-    }
-
-    pub fn remove(&mut self, id: u32) {
-        self.0.retain(|s| s["id"] != id);
-    }
-
-    pub fn clear(&mut self) {
-        self.0.clear();
-    }
-
-    pub fn to_json(&self) -> String {
-        Value::Array(self.0.clone()).to_string()
-    }
-}
-
-#[derive(Default)]
+#[derive(Debug)]
 struct Shared {
     streams: Streams,
+    levels: Levels,
+    icons: IconFinder,
     want_levels: bool,
 }
 
@@ -185,19 +131,62 @@ struct Client<F> {
 impl<F: Fn(Update) + Send + Clone + 'static> Client<F> {
     fn shared(&self) -> MutexGuard<'_, Shared> {
         // The data is plain; a panic elsewhere cannot leave it half-updated.
-        self.shared.lock().unwrap_or_else(|e| e.into_inner())
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn publish_streams(&self) {
-        let json = self.shared().streams.to_json();
-        (self.notify)(Update::Streams(json));
+    fn publish_apps(&self) {
+        let json = {
+            let mut shared = self.shared();
+            let apps = shared.streams.apps();
+            let records: Vec<Value> = apps
+                .iter()
+                .map(|app| {
+                    let icon = shared
+                        .icons
+                        .find(&app.icon_name)
+                        .map(|path| icons::file_url(&path))
+                        .unwrap_or_default();
+                    app.to_json(&icon)
+                })
+                .collect();
+            Value::Array(records).to_string()
+        };
+        (self.notify)(Update::Apps(json));
     }
 
     fn disconnected(&self, state: &'static str) {
-        self.shared().streams.clear();
+        {
+            let mut shared = self.shared();
+            shared.streams.clear();
+            shared.levels.clear();
+        }
         (self.notify)(Update::State(state));
-        self.publish_streams();
+        self.publish_apps();
         (self.notify)(Update::Output(String::new()));
+    }
+
+    /// Asks the desktop which icon theme the user has chosen. Desktops
+    /// without the settings portal simply keep the default theme.
+    async fn load_icon_theme(&self) {
+        let reply: zbus::Result<OwnedVariant> = self
+            .proxy
+            .connection()
+            .call_method(
+                Some("org.freedesktop.portal.Desktop"),
+                "/org/freedesktop/portal/desktop",
+                Some("org.freedesktop.portal.Settings"),
+                "ReadOne",
+                &("org.gnome.desktop.interface", "icon-theme"),
+            )
+            .await
+            .and_then(|reply| reply.body().deserialize());
+        if let Ok(value) = reply
+            && let Variant::Str(theme) = &*value
+        {
+            self.shared().icons.set_theme(theme.as_str());
+        }
     }
 
     /// Loads everything from an engine that is on the bus.
@@ -212,12 +201,16 @@ impl<F: Fn(Update) + Send + Clone + 'static> Client<F> {
             Ok(records) => records,
             Err(_) => return self.disconnected("missing"),
         };
-        self.shared().streams.replace(&records);
-        self.publish_streams();
+        self.shared().streams.replace(
+            records
+                .iter()
+                .take(MAX_STREAMS)
+                .filter_map(stream_from_record),
+        );
+        self.publish_apps();
 
-        // Optional in the contract.
         let output = match self.proxy.call::<_, _, Record>("GetOutput", &()).await {
-            Ok(record) => output_to_json(&record).to_string(),
+            Ok(record) => output_to_json(&record),
             Err(_) => String::new(),
         };
         (self.notify)(Update::Output(output));
@@ -231,24 +224,27 @@ impl<F: Fn(Update) + Send + Clone + 'static> Client<F> {
     /// Starts the engine if D-Bus knows how to, then syncs.
     async fn connect(&self) {
         (self.notify)(Update::State("connecting"));
-        if let Ok(bus) = fdo::DBusProxy::new(self.proxy.connection()).await {
-            if let Ok(name) = BUS_NAME.try_into() {
-                let _ = bus.start_service_by_name(name, 0).await;
-            }
+        self.load_icon_theme().await;
+        if let Ok(bus) = fdo::DBusProxy::new(self.proxy.connection()).await
+            && let Ok(name) = BUS_NAME.try_into()
+        {
+            let _ = bus.start_service_by_name(name, 0).await;
         }
         self.sync().await;
     }
 
     async fn run(&self, command: Command) {
-        let result: zbus::Result<()> = match command {
-            Command::SetVolume(id, volume) => self.proxy.call("SetVolume", &(id, volume)).await,
-            Command::SetMute(id, muted) => self.proxy.call("SetMute", &(id, muted)).await,
+        let result: zbus::Result<()> = match &command {
+            Command::SetAppVolume(key, volume) => {
+                self.proxy.call("SetAppVolume", &(key, volume)).await
+            }
+            Command::SetAppMute(key, muted) => self.proxy.call("SetAppMute", &(key, muted)).await,
             Command::SetOutputVolume(volume) => {
                 self.proxy.call("SetOutputVolume", &(volume,)).await
             }
             Command::SetOutputMute(muted) => self.proxy.call("SetOutputMute", &(muted,)).await,
             Command::WatchLevels(enable) => {
-                let changed = std::mem::replace(&mut self.shared().want_levels, enable) != enable;
+                let changed = std::mem::replace(&mut self.shared().want_levels, *enable) != *enable;
                 if !changed {
                     return;
                 }
@@ -274,25 +270,32 @@ impl<F: Fn(Update) + Send + Clone + 'static> Client<F> {
             let body = message.body();
             match member.as_str() {
                 "StreamAdded" | "StreamChanged" => {
-                    if let Ok((record,)) = body.deserialize::<(Record,)>() {
-                        self.shared().streams.upsert(&record);
-                        self.publish_streams();
+                    if let Ok((record,)) = body.deserialize::<(Record,)>()
+                        && let Some(stream) = stream_from_record(&record)
+                    {
+                        self.shared().streams.upsert(stream);
+                        self.publish_apps();
                     }
                 }
                 "StreamRemoved" => {
                     if let Ok((id,)) = body.deserialize::<(u32,)>() {
                         self.shared().streams.remove(id);
-                        self.publish_streams();
+                        self.publish_apps();
                     }
                 }
                 "OutputChanged" => {
                     if let Ok((record,)) = body.deserialize::<(Record,)>() {
-                        (self.notify)(Update::Output(output_to_json(&record).to_string()));
+                        (self.notify)(Update::Output(output_to_json(&record)));
                     }
                 }
                 "Levels" => {
                     if let Ok((peaks,)) = body.deserialize::<(Vec<(u32, f64)>,)>() {
-                        (self.notify)(Update::Levels(levels_to_json(&peaks)));
+                        let report = {
+                            let mut shared = self.shared();
+                            let apps = shared.streams.apps();
+                            shared.levels.update(&peaks, &apps)
+                        };
+                        (self.notify)(Update::Levels(report.to_string()));
                     }
                 }
                 _ => {}
@@ -342,7 +345,12 @@ where
         };
         let client = Client {
             proxy,
-            shared: Arc::new(Mutex::new(Shared::default())),
+            shared: Arc::new(Mutex::new(Shared {
+                streams: Streams::default(),
+                levels: Levels::default(),
+                icons: IconFinder::for_session(ICON_PIXELS),
+                want_levels: false,
+            })),
             notify,
         };
 
@@ -372,95 +380,149 @@ where
 mod tests {
     use super::*;
 
+    fn parse(json: &str) -> serde_json::Map<String, Value> {
+        serde_json::from_str(json).unwrap_or_default()
+    }
+
     fn record(entries: Vec<(&str, Variant<'static>)>) -> Record {
         entries
             .into_iter()
-            .map(|(key, value)| (key.to_owned(), value.try_into().expect("owned variant")))
+            .filter_map(|(key, value)| Some((key.to_owned(), OwnedVariant::try_from(value).ok()?)))
             .collect()
     }
 
-    fn firefox(volume: f64) -> Record {
-        record(vec![
+    #[test]
+    fn a_full_stream_record_is_read() {
+        let stream = stream_from_record(&record(vec![
             ("id", Variant::U32(7)),
+            ("app_key", Variant::from("org.mozilla.firefox")),
             ("app_name", Variant::from("Firefox")),
-            ("volume", Variant::F64(volume)),
-            ("muted", Variant::Bool(false)),
-        ])
+            ("icon_name", Variant::from("firefox")),
+            ("title", Variant::from("A video")),
+            ("volume", Variant::F64(0.4)),
+            ("muted", Variant::Bool(true)),
+            ("active", Variant::Bool(false)),
+            ("pid", Variant::U32(1234)),
+            ("surprise", Variant::from("ignored")),
+        ]));
+        assert_eq!(
+            stream,
+            Some(Stream {
+                id: 7,
+                app_key: "org.mozilla.firefox".into(),
+                app_name: "Firefox".into(),
+                icon_name: "firefox".into(),
+                title: "A video".into(),
+                volume: 0.4,
+                muted: true,
+                active: false,
+            })
+        );
     }
 
     #[test]
-    fn volumes_outside_the_contract_are_refused() {
-        assert_eq!(valid_volume(0.0), Some(0.0));
-        assert_eq!(valid_volume(1.5), Some(1.5));
-        assert_eq!(valid_volume(1.51), None);
-        assert_eq!(valid_volume(-0.1), None);
-        assert_eq!(valid_volume(f64::NAN), None);
-        assert_eq!(valid_volume(f64::INFINITY), None);
+    fn a_stream_without_an_id_is_dropped() {
+        assert_eq!(
+            stream_from_record(&record(vec![("app_name", Variant::from("x"))])),
+            None
+        );
+        assert_eq!(
+            stream_from_record(&record(vec![("id", Variant::from("7"))])),
+            None
+        );
     }
 
     #[test]
-    fn stream_keeps_known_keys_and_clamps() {
-        let mut input = firefox(9.0);
-        input.extend(record(vec![("surprise", Variant::from("ignored"))]));
-        let stream = stream_to_json(&input).expect("has an id");
-        assert_eq!(stream["id"], 7);
-        assert_eq!(stream["app_name"], "Firefox");
-        assert_eq!(stream["volume"], 1.5);
-        assert!(stream.get("surprise").is_none());
-    }
-
-    #[test]
-    fn stream_with_wrong_types_loses_those_keys() {
-        let input = record(vec![
+    fn wrong_types_fall_back_to_safe_defaults() {
+        let stream = stream_from_record(&record(vec![
             ("id", Variant::U32(1)),
+            ("app_name", Variant::U32(5)),
             ("volume", Variant::from("loud")),
             ("muted", Variant::U32(1)),
-        ]);
-        let stream = stream_to_json(&input).expect("has an id");
-        assert!(stream.get("volume").is_none());
-        assert!(stream.get("muted").is_none());
+            ("active", Variant::from("yes")),
+        ]));
+        assert_eq!(
+            stream,
+            Some(Stream {
+                id: 1,
+                app_key: String::new(),
+                app_name: String::new(),
+                icon_name: String::new(),
+                title: String::new(),
+                volume: 0.0,
+                muted: false,
+                active: true,
+            })
+        );
     }
 
     #[test]
-    fn stream_without_id_is_dropped() {
-        assert!(stream_to_json(&record(vec![("app_name", Variant::from("x"))])).is_none());
-        assert!(stream_to_json(&record(vec![("id", Variant::from("7"))])).is_none());
+    fn volumes_are_clamped_and_nonsense_becomes_silence() {
+        let read = |volume: f64| {
+            stream_from_record(&record(vec![
+                ("id", Variant::U32(1)),
+                ("volume", Variant::F64(volume)),
+            ]))
+            .map(|stream| stream.volume)
+        };
+        assert_eq!(read(9.0), Some(MAX_VOLUME));
+        assert_eq!(read(-2.0), Some(0.0));
+        assert_eq!(read(f64::NAN), Some(0.0));
+        assert_eq!(read(f64::INFINITY), Some(0.0));
     }
 
     #[test]
     fn long_text_is_cut() {
-        let input = record(vec![
+        let stream = stream_from_record(&record(vec![
             ("id", Variant::U32(1)),
             ("title", Variant::from("x".repeat(10_000))),
-        ]);
-        let stream = stream_to_json(&input).expect("has an id");
-        assert_eq!(stream["title"].as_str().map(str::len), Some(MAX_TEXT));
+        ]));
+        assert_eq!(stream.map(|stream| stream.title.len()), Some(MAX_TEXT));
     }
 
     #[test]
-    fn list_upserts_in_place_and_removes() {
-        let mut streams = Streams::default();
-        streams.upsert(&firefox(0.5));
-        streams.upsert(&record(vec![("id", Variant::U32(8))]));
-        streams.upsert(&firefox(0.25));
-        assert_eq!(streams.0.len(), 2);
-        assert_eq!(streams.0[0]["volume"], 0.25);
-        streams.remove(7);
-        assert_eq!(streams.to_json(), r#"[{"id":8}]"#);
+    fn a_stream_without_an_app_key_is_grouped_by_its_name() {
+        let stream = stream_from_record(&record(vec![
+            ("id", Variant::U32(1)),
+            ("app_name", Variant::from("Firefox")),
+        ]));
+        assert_eq!(
+            stream.map(|stream| stream.app_key),
+            Some("firefox".to_owned())
+        );
     }
 
     #[test]
-    fn list_is_capped() {
-        let mut streams = Streams::default();
-        for id in 0..(MAX_STREAMS as u32 + 50) {
-            streams.upsert(&record(vec![("id", Variant::U32(id))]));
-        }
-        assert_eq!(streams.0.len(), MAX_STREAMS);
+    fn the_output_record_is_read() {
+        let json = output_to_json(&record(vec![
+            ("name", Variant::from("alsa_output.pci")),
+            ("description", Variant::from("Headphones")),
+            ("volume", Variant::F64(3.0)),
+            ("muted", Variant::Bool(true)),
+            ("default", Variant::Bool(true)),
+        ]));
+        let output = parse(&json);
+        assert_eq!(output["description"], "Headphones");
+        assert_eq!(output["volume"], MAX_VOLUME);
+        assert_eq!(output["muted"], true);
+        assert_eq!(output.len(), 3);
     }
 
     #[test]
-    fn levels_are_clamped_and_nan_dropped() {
-        let json = levels_to_json(&[(0, 0.5), (3, 7.0), (4, f64::NAN), (5, -1.0)]);
-        assert_eq!(json, "[[0,0.5],[3,1.0],[5,0.0]]");
+    fn an_output_without_a_description_uses_its_name() {
+        let json = output_to_json(&record(vec![
+            ("name", Variant::from("alsa_output.pci")),
+            ("volume", Variant::F64(0.5)),
+        ]));
+        assert_eq!(parse(&json)["description"], "alsa_output.pci");
+    }
+
+    #[test]
+    fn no_output_device_is_an_empty_answer() {
+        assert_eq!(output_to_json(&record(vec![])), "");
+        assert_eq!(
+            output_to_json(&record(vec![("volume", Variant::from("x"))])),
+            ""
+        );
     }
 }

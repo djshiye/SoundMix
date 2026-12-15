@@ -9,7 +9,7 @@ FocusScope {
     required property QtObject theme
     property string name: ""
     property string subtitle: ""
-    property string iconName: ""
+    property url iconSource: ""
     property bool isOutput: false
     property real volume: 0
     property real maximum: 1
@@ -24,18 +24,29 @@ FocusScope {
     implicitWidth: theme.stripWidth
     activeFocusOnTab: true
 
+    // For screen readers this is a slider from 0 to 100 (or 150) percent.
+    // Qt reads the four properties below to answer what the value is.
     Accessible.role: Accessible.Slider
-    Accessible.name: muted ? qsTr("%1, %2 percent, muted").arg(name).arg(Math.round(volume * 100))
-                           : qsTr("%1, %2 percent").arg(name).arg(Math.round(volume * 100))
+    Accessible.name: muted ? qsTr("%1, muted").arg(name) : name
     Accessible.description: qsTr("Up and Down change the volume. M mutes.")
+    readonly property real value: Math.round(shown * 100)
+    readonly property real from: 0
+    readonly property real to: Math.round(maximum * 100)
+    readonly property real stepSize: 5
 
-    // While the user holds the fader, show their value, not the engine's echo.
+    // While the user is changing the volume, show their value, not the
+    // engine's echo: the echo of one step arrives while the next step is on
+    // its way, and fast wheel steps would be lost.
     property real _local: volume
-    readonly property real shown: fader.pressed || sendTimer.running ? _local : volume
-    onVolumeChanged: if (!fader.pressed && !sendTimer.running) _local = volume
+    readonly property bool _mine: fader.pressed || holdTimer.running
+    readonly property real shown: _mine ? _local : volume
+    onVolumeChanged: if (!_mine) _local = volume
+
+    Timer { id: holdTimer; interval: 300 }
 
     function request(value) {
         _local = Math.min(Math.max(value, 0), maximum);
+        holdTimer.restart();
         if (!sendTimer.running) {
             strip.volumeRequested(_local);
             sendTimer.start();
@@ -102,7 +113,7 @@ FocusScope {
                 AppIcon {
                     anchors.fill: parent
                     visible: !strip.isOutput
-                    iconName: strip.iconName
+                    source: strip.iconSource
                     appName: strip.name
                 }
                 Rectangle {

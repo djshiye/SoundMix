@@ -9,7 +9,9 @@ QtObject {
 
     // "" follows the system; "light" / "dark" force a scheme (used by previews).
     property string forceScheme: ""
-    property bool highContrast: false
+    // Follows the desktop's "high contrast" setting where Qt reports it
+    // (Qt 6.10 and newer); 1 is Qt.ContrastPreference.HighContrast.
+    property bool highContrast: (Qt.styleHints.accessibility?.contrastPreference ?? 0) === 1
 
     readonly property SystemPalette _palette: SystemPalette {}
     readonly property bool dark: {
