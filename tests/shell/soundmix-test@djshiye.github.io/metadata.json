@@ -2,5 +2,5 @@
   "uuid": "soundmix-test@djshiye.github.io",
   "name": "SoundMix test driver",
   "description": "Drives the SoundMix popup with virtual input devices. Only for the automated tests. Never install it.",
-  "shell-version": ["46", "50", "51"]
+  "shell-version": ["51"]
 }

@@ -49,6 +49,17 @@ if [ ! -S /run/dbus/system_bus_socket ] && [ "$(id -u)" = 0 ]; then
     pids+=("$(cat "$work/system-bus.pid")")
 fi
 
+# The shell asks systemd-logind about the session whenever /run/systemd/seats
+# exists. Installing systemd in a container leaves that folder behind without
+# the service, and the shell then fails to start.
+if [ -d /run/systemd/seats ] && ! gdbus call --system --dest org.freedesktop.DBus \
+        --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner \
+        org.freedesktop.login1 2>/dev/null | grep -q true; then
+    echo "not ok - /run/systemd/seats exists but systemd-logind is not running." >&2
+    echo "         In a container, remove that empty folder first: rmdir /run/systemd/seats" >&2
+    exit 2
+fi
+
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --nofork --nopidfile &
 pids+=($!)

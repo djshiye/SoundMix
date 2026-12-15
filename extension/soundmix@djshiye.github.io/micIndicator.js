@@ -3,12 +3,14 @@
 // Keeps GNOME's "microphone in use" icon honest while the level meters run.
 //
 // The SoundMix engine draws its meters by listening to what the speakers
-// play. GNOME counts every listening stream as a recording, so the microphone
-// icon would light up each time the popup opens, although no microphone is
-// involved. GNOME already leaves out its own volume control and pavucontrol
-// for exactly this reason; this adds the engine's meter streams to that list
-// and nothing else: the shell's own check still runs first, and any other
-// recording, from any app, lights the icon as before.
+// play, and GNOME counts every listening stream as a recording. GNOME 51 only
+// shows the microphone icon while a microphone is really open, so a meter on
+// its own is harmless. But when a volume tool that GNOME already ignores
+// (its own volume control, pavucontrol) holds the microphone open for its
+// level bar, opening the SoundMix popup would light the icon although nothing
+// records. This adds the engine's meter streams to GNOME's list of ignored
+// tools and nothing else: the shell's own check still runs first, and any
+// other recording, from any app, lights the icon as before.
 
 import GLib from 'gi://GLib';
 
