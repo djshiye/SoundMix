@@ -1,0 +1,27 @@
+[Unit]
+Description=SoundMix audio engine (per-app volume)
+Documentation=https://github.com/djshiye/SoundMix
+After=pipewire-pulse.service pulseaudio.service
+
+[Service]
+Type=dbus
+BusName=io.github.djshiye.SoundMix
+ExecStart=/usr/bin/soundmixd
+Restart=on-failure
+RestartSec=2
+
+# Least privilege. The engine needs two local sockets (the session bus and
+# the audio server) and read access to desktop entries. Nothing else.
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+UMask=0077
+MemoryMax=64M
+TasksMax=8

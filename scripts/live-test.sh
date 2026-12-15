@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# End-to-end test of soundmixd against a real audio server.
+#
+# Needs a session bus, PipeWire (with pipewire-pulse) or PulseAudio, and the
+# tools pactl, paplay, busctl, gjs and python3. It plays a quiet test tone
+# for a few seconds and changes that tone's volume, nothing else.
+#
+#   scripts/live-test.sh [path/to/soundmixd]
+set -euo pipefail
+
+BIN=${1:-target/release/soundmixd}
+HERE=$(cd "$(dirname "$0")" && pwd)
+WORK=$(mktemp -d)
+NAME=io.github.djshiye.SoundMix
+OBJ=/io/github/djshiye/SoundMix
+IFACE=$NAME.Mixer1
+pass=0 fail=0
+
+call() { busctl --user call "$NAME" "$OBJ" "$IFACE" "$@" 2>&1; }
+check() { # check "description" "expected regex" "actual"
+    if grep -Eq -- "$2" <<<"$3"; then pass=$((pass + 1)); echo "  ok    $1"
+    else fail=$((fail + 1)); echo "  FAIL  $1"; echo "        wanted /$2/ got: $3"; fi
+}
+cleanup() { [ -n "${KEEP_LOG:-}" ] && cp "$WORK/daemon.log" "$KEEP_LOG"; kill "${TONE:-}" "${DAEMON:-}" "${MONITOR:-}" 2>/dev/null || true; rm -rf "$WORK"; }
+trap cleanup EXIT
+
+python3 - "$WORK/tone.wav" <<'PY'
+import math, struct, sys, wave
+with wave.open(sys.argv[1], "w") as w:
+    w.setnchannels(2); w.setsampwidth(2); w.setframerate(48000)
+    second = b"".join(struct.pack("<hh", *(int(6000 * math.sin(i * 440 * math.tau / 48000)),) * 2) for i in range(48000))
+    w.writeframes(second * 120)
+PY
+
+SOUNDMIX_LOG=${SOUNDMIX_LOG:-info} "$BIN" 2>"$WORK/daemon.log" & DAEMON=$!
+dbus-monitor --session "type='signal',interface='$IFACE'" >"$WORK/signals.log" 2>&1 & MONITOR=$!
+sleep 1
+paplay --client-name="SoundMix Test" --stream-name="Test tone" "$WORK/tone.wav" & TONE=$!
+sleep 1.5
+
+echo "Streams"
+streams=$(call GetStreams)
+check "the test tone is listed" '"app_name" s "SoundMix Test"' "$streams"
+check "it has a title" '"title" s "Test tone"' "$streams"
+check "it is active" '"active" b true' "$streams"
+id=$(grep -o '"id" u [0-9]*' <<<"$streams" | tail -1 | awk '{print $3}')
+index=$((id - 1))
+vol() { pactl list sink-inputs | awk -v i="$index" '$0 ~ "Sink Input #" i "$" {f=1} f && /Volume:/ {print; exit}'; }
+
+echo "Volume and mute"
+call SetVolume ud "$id" 0.5 >/dev/null; sleep 0.3
+check "SetVolume 0.5 gives 50%" ' 50%' "$(vol)"
+call SetVolume ud "$id" 99 >/dev/null; sleep 0.3
+check "out-of-range volume is clamped to 150%" '150%' "$(vol)"
+pactl set-sink-input-volume "$index" 80% 40%; sleep 0.3
+call SetVolume ud "$id" 0.5 >/dev/null; sleep 0.3
+check "left/right balance survives" '50%.*25%' "$(vol)"
+call SetMute ub "$id" true >/dev/null; sleep 0.3
+check "SetMute mutes" '"muted" b true' "$(call GetStreams)"
+call SetMute ub "$id" false >/dev/null
+call SetAppVolume sd pacat 0.7 >/dev/null; sleep 0.3
+check "SetAppVolume reaches the stream" ' 70%' "$(vol)"
+pactl set-sink-input-volume "$index" 30%; sleep 0.3
+check "outside changes are picked up" '"volume" d 0\.29' "$(call GetStreams)"
+
+echo "Bad input"
+check "unknown stream is refused" 'no such stream' "$(call SetVolume ud 4000000 0.5)"
+check "id 0 is refused" 'no such stream' "$(call SetVolume ud 0 0.5)"
+check "NaN is refused" 'finite' "$(call SetVolume ud "$id" nan)"
+check "empty app key is refused" 'app_key must be' "$(call SetAppVolume sd '' 0.5)"
+check "unknown output is refused" 'no such' "$(call SetDefaultOutput s 'not-a-device')"
+
+echo "Output"
+output=$(call GetOutput)
+check "there is a default output" '"default" b true' "$output"
+if grep -q '"default" b true' <<<"$output"; then
+    before=$(grep -o '"volume" d [0-9.]*' <<<"$output" | awk '{print $3}')
+    call SetOutputVolume d 0.4 >/dev/null; sleep 0.3
+    check "SetOutputVolume works" '"volume" d 0\.(4|39)' "$(call GetOutput)"
+    call SetOutputVolume d "$before" >/dev/null
+fi
+
+echo "Meters"
+check "no meter streams while nobody watches" '^0$' "$(pactl list short source-outputs | wc -l)"
+call SetVolume ud "$id" 1.0 >/dev/null
+levels=$(gjs -m "$HERE/watch-levels.js" 2)
+check "levels arrive, at most 30 a second" 'rate=(1[0-9]|2[0-9]|30)\.' "$levels"
+check "the stream has a non-zero peak" "id=$id peak=0\.[0-9]*[1-9]" "$levels"
+sleep 0.3
+check "meters stop when the watcher stops" '^0$' "$(pactl list short source-outputs | wc -l)"
+gjs -m "$HERE/watch-levels.js" 1 leave-rudely >/dev/null; sleep 0.4
+check "meters stop when the watcher vanishes" '^0$' "$(pactl list short source-outputs | wc -l)"
+
+echo "Lifecycle"
+kill "$TONE"; sleep 0.5
+check "a stopped app disappears" '^0$' "$(call GetStreams | grep -c 'SoundMix Test' || true)"
+signals=$(grep -o 'member=[A-Za-z]*' "$WORK/signals.log" | sort | uniq -c | tr '\n' ' ')
+check "StreamAdded was signalled" 'StreamAdded' "$signals"
+check "StreamChanged was signalled" 'StreamChanged' "$signals"
+check "StreamRemoved was signalled" 'StreamRemoved' "$signals"
+check "the daemon logged no warnings" '^0$' "$(grep -ci 'warn\|error\|panic' "$WORK/daemon.log" || true)"
+
+echo
+echo "$pass passed, $fail failed"
+[ "$fail" -eq 0 ]
