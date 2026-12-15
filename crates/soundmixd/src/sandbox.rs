@@ -887,7 +887,10 @@ mod tests {
             "the sandboxed process reached something it should not:\n{said}\n{}",
             String::from_utf8_lossy(&child.stderr)
         );
-        assert!(said.contains("probe passed"), "the probe did not run: {said}");
+        assert!(
+            said.contains("probe passed"),
+            "the probe did not run: {said}"
+        );
         // The file was there to be read all along: this process still can.
         assert!(fs::read_to_string(&outside).is_ok());
     }
@@ -909,8 +912,14 @@ mod tests {
         denied(fs::read_to_string(&outside), "a file outside the sandbox");
         denied(fs::File::open("/etc/passwd"), "/etc/passwd");
         denied(fs::read_dir("/"), "listing /");
-        denied(fs::read_dir(outside.parent().unwrap()), "listing a temp dir");
-        denied(fs::File::create(outside.with_extension("new")), "creating a file");
+        denied(
+            fs::read_dir(outside.parent().unwrap()),
+            "listing a temp dir",
+        );
+        denied(
+            fs::File::create(outside.with_extension("new")),
+            "creating a file",
+        );
         // No program can be started from inside.
         denied(
             std::process::Command::new("/bin/true").status(),

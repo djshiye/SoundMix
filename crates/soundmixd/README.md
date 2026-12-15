@@ -94,9 +94,13 @@ not give you:
 
 ## Cost
 
-Measured on PipeWire 1.0.5: 0 % CPU while nobody watches the meters, about
-1 % of one core while a client watches ten apps and the output, 4.7 MB of
-memory, a 2.5 MB binary.
+With ten apps playing: 0 % CPU while nobody watches the meters, about 1 % of
+one core while a client watches all ten and the output, under 5 MB of memory,
+one thread, a 2.5 MB binary.
+
+`scripts/meter-cost.sh` measures this from the kernel's own CPU accounting.
+CI runs it on every change, on each tested system, and fails if idle cost
+goes over 0.5 % or metering over 5 % of a core.
 
 ## Known limits
 
@@ -118,6 +122,7 @@ cargo build --release          # needs Rust 1.89+, nothing else
 cargo test                     # unit tests and scripted-server scenarios
 cargo clippy --all-targets     # must be silent
 scripts/live-test.sh           # end-to-end checks against your real audio server
+scripts/meter-cost.sh          # CPU and memory with ten apps playing
 scripts/bus-gone-test.sh       # the engine leaves when its session bus does
 ```
 

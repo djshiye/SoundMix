@@ -10,7 +10,7 @@ url="https://github.com/djshiye/SoundMix"
 license=('Apache-2.0')
 # GNOME 51 is the one supported GNOME. Arch's gnome-shell carries an epoch (1:51.1-1), and pacman compares
 # the epoch first, so it has to be written here too: without it any version would pass.
-depends=('gnome-shell>=1:51' 'qt6-base' 'qt6-declarative' 'pulse-native-provider' 'dbus')
+depends=('gnome-shell>=1:51' 'qt6-base' 'qt6-declarative' 'qt6-wayland' 'pulse-native-provider' 'dbus')
 # Lets the mixer show app icons that only exist as SVG. Without it they show as a letter.
 optdepends=('qt6-svg: app icons that only exist as SVG, in the mixer window')
 makedepends=('rust' 'gcc' 'qt6-base' 'qt6-declarative' 'glib2')

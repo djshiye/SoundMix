@@ -57,6 +57,26 @@ fi
 # The mixer links against this system's Qt and finds its QML modules (no display needed).
 if ldd /usr/bin/soundmix-mixer | grep -q 'not found'; then bad "soundmix-mixer has missing libraries"; else ok "soundmix-mixer finds its libraries"; fi
 
+# GNOME 51 is a Wayland desktop, so Qt's Wayland plugin has to come with the package.
+# Without it the mixer window would fall back to a blurry compatibility mode.
+if [ -n "$(find /usr/lib /usr/lib64 -path '*qt6/plugins/platforms/libqwayland*' -print -quit 2>/dev/null)" ]; then
+    ok "Qt's Wayland plugin is installed"
+else
+    bad "Qt's Wayland plugin is missing"
+fi
+
+# The mixer window really opens: every QML module it loads is installed. There is no
+# screen here, so Qt draws into memory. The mixer exits at once with an error when its
+# window cannot be created, so still running after five seconds means it is open.
+code=0
+QT_QPA_PLATFORM=offscreen timeout 5 soundmix-mixer >"${TMPDIR:-/tmp}/soundmix-mixer-smoke.log" 2>&1 || code=$?
+if [ "$code" -eq 124 ] && ! grep -Eiq 'is not installed|failed to load|cannot be created' "${TMPDIR:-/tmp}/soundmix-mixer-smoke.log"; then
+    ok "the mixer window opens"
+else
+    bad "the mixer window did not open (exit $code): $(head -5 "${TMPDIR:-/tmp}/soundmix-mixer-smoke.log")"
+fi
+rm -f "${TMPDIR:-/tmp}/soundmix-mixer-smoke.log"
+
 # The engine starts and answers on a session bus, started on demand by D-Bus itself,
 # and stops again when that session ends.
 run_engine_check() {

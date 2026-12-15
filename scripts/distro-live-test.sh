@@ -98,6 +98,8 @@ user systemd-analyze --user verify /usr/lib/systemd/user/soundmixd.service
 status=0
 echo "--- end-to-end test against the D-Bus-activated service"
 user bash /src/scripts/live-test.sh --installed || status=1
+echo "--- what it costs with ten apps playing"
+user bash /src/scripts/meter-cost.sh --installed || status=1
 echo "--- the engine leaves when its session bus goes away"
 user bash /src/scripts/bus-gone-test.sh /usr/bin/soundmixd || status=1
 

@@ -7,9 +7,13 @@
 #           by D-Bus on demand, tested end to end against a real audio server:
 #           once with PipeWire and once with PulseAudio
 #
-# Kept cheap on purpose: three short jobs, a build cache, and nothing runs for
-# changes that cannot affect the engine. The Qt mixer and the GNOME extension have
-# their own workflow (ui.yml); the packages have packages.yml.
+#   distro  the same end-to-end test on booted Fedora 45, Ubuntu 26.10 and Arch
+#           Linux, the releases that ship GNOME 51
+#
+# Kept cheap on purpose: short jobs, a build cache, and nothing runs for changes
+# that cannot affect the engine. The dependency policy covers the mixer window's
+# crates too (one workspace). The Qt mixer and the GNOME extension have their own
+# workflow (ui.yml); the packages have packages.yml.
 name: Engine
 
 on:
@@ -181,6 +185,10 @@ jobs:
       - name: End-to-end test against the D-Bus-activated service
         # Ubuntu's kernel has Landlock, so the sandbox must report itself enforced.
         run: EXPECT_SANDBOX=1 KEEP_LOG="$RUNNER_TEMP/soundmixd.log" bash scripts/live-test.sh --installed
+
+      - name: What it costs with ten apps playing
+        # CPU time from the kernel's own accounting: idle, then with every meter on.
+        run: bash scripts/meter-cost.sh --installed
 
       - name: The engine leaves when its session bus goes away
         # On a private bus with no sound server: nothing to send, so only listening

@@ -39,6 +39,8 @@ Requires:       gnome-shell >= 51
 Requires:       (pipewire-pulseaudio or pulseaudio)
 Requires:       qt6-qtbase
 Requires:       qt6-qtdeclarative
+# GNOME 51 is a Wayland desktop: the mixer window needs Qt's Wayland plugin.
+Requires:       qt6-qtwayland
 Requires:       dbus
 # Lets the mixer show app icons that only exist as SVG. Without it they show as a letter.
 Recommends:     qt6-qtsvg
