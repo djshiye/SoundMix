@@ -11,7 +11,7 @@ mod model;
 mod pulse;
 mod sandbox;
 
-use std::process::ExitCode;
+use std::{io::IsTerminal, process::ExitCode};
 
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -51,6 +51,8 @@ fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
+        // Colour only for a person at a terminal, never in the journal.
+        .with_ansi(std::io::stderr().is_terminal())
         .without_time() // the journal adds its own timestamps
         .init();
 

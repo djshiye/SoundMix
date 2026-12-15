@@ -1,0 +1,235 @@
+# Builds the three packages (Fedora .rpm, Ubuntu .deb, Arch .pkg.tar.xz) and installs each
+# one in a clean container of its own Linux, so its dependencies are known to resolve there.
+# The Release workflow calls this and attaches all three to the release. By hand (Actions tab)
+# and on a pull request that has the "packages" label it runs too (builds cost minutes, so
+# an ordinary pull request does not start them).
+#
+# Each package is built in one container and installed in a second, fresh one: the build
+# container has Qt's development files and the compilers, and those would hide a runtime
+# dependency the package forgot to ask for.
+name: Packages
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# A newer push to a pull request replaces the run before it, and so does adding the "packages"
+# label. Adding ANY OTHER label does nothing: it starts no builds and must not cancel the ones
+# running. A run that is skipped by a job's `if` would still join the concurrency group and
+# cancel the running one, so such an event gets a group of its own (named after its run id):
+# it cancels nothing, and every job of it is skipped. A release's package builds are never
+# cancelled by another run (a called workflow's group must differ from its caller's).
+concurrency:
+  group: packages-${{ github.ref }}${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'packages' && format('-other-label-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The Ubuntu package, built on Ubuntu 26.04.
+  deb:
+    if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'packages') && (github.event.action != 'labeled' || github.event.label.name == 'packages'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db  # pinned; bump on purpose
+    permissions:
+      contents: read
+    steps:
+      - name: Tools
+        run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates python3 cargo g++ qt6-base-dev qt6-declarative-dev qt6-declarative-private-dev libglib2.0-bin dpkg-dev >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The signing script and the index tool agree
+        # soundmix-sign carries a copy of repo_index.py (it runs on Dino's PC with nothing but
+        # Python); the two must be the same file. The scripts must also at least parse.
+        run: |
+          sed -n "/^REPO_INDEX_PY=\$(cat <<'REPO_INDEX_EOF'\$/,/^REPO_INDEX_EOF\$/p" packaging/soundmix-sign | sed '1d;$d' | diff - packaging/repo_index.py
+          python3 -I -m py_compile packaging/repo_index.py
+          bash -n packaging/soundmix-sign
+          bash -n packaging/package-smoke.sh
+          for f in packaging/build.sh packaging/install-tree.sh packaging/build-pages.sh packaging/arch/build-pkg.sh packaging/deb/build-deb.sh; do sh -n "$f"; done
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$PWD"
+          ver="$(awk '/^\[workspace\.package\]/ { f = 1; next } /^\[/ { f = 0 } f && /^version[[:space:]]*=/ { gsub(/[" ]/, "", $3); print $3; exit }' Cargo.toml)"
+          sh packaging/build.sh
+          sh packaging/deb/build-deb.sh "$ver" out
+          test "$(python3 -I packaging/repo_index.py deb-info out/soundmix_"$ver"-1_amd64.deb)" = "soundmix $ver-1 amd64"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: deb
+          path: out/*.deb
+          if-no-files-found: error
+          retention-days: 1
+
+  # The Ubuntu package on a fresh Ubuntu 26.04: install, check, remove, check.
+  deb-test:
+    needs: [deb]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db  # pinned; bump on purpose
+    permissions:
+      contents: read
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: packaging
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: deb
+          path: out
+      - name: Installs on Ubuntu
+        # Not signed yet, and not from the repository: this installs the file just built.
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq ./out/soundmix_*_amd64.deb >/dev/null
+          soundmixd --version
+          bash packaging/package-smoke.sh | tee smoke.log
+          grep -q 'D-Bus starts the engine on demand' smoke.log   # the check must not be skipped
+          test -f /etc/apt/sources.list.d/soundmix.sources && test -f /etc/apt/preferences.d/soundmix.pref
+          test -f /usr/share/keyrings/soundmix.asc
+          apt-get remove -y -qq soundmix >/dev/null
+          bash packaging/package-smoke.sh --removed    # nothing of it is left
+      # `apt remove` takes the key away, so it must take the apt source with it, or every
+      # later `apt update` fails (NO_PUBKEY).
+      - name: apt update works after removal
+        run: |
+          apt-get update 2>&1 | tee /tmp/update.log
+          test "${PIPESTATUS[0]}" -eq 0
+          ! grep -E 'NO_PUBKEY|soundmix' /tmp/update.log
+
+  # The Fedora package, built with rpmbuild on Fedora 44.
+  rpm:
+    if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'packages') && (github.event.action != 'labeled' || github.event.label.name == 'packages'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e  # pinned; bump on purpose
+    permissions:
+      contents: read
+    steps:
+      - name: Tools
+        run: dnf install -y -q --setopt=install_weak_deps=False rpm-build cargo rust gcc-c++ qt6-qtbase-devel qt6-qtdeclarative-devel glib2 systemd-rpm-macros python-rpm-macros desktop-file-utils git-core >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        # The tests run in %check (the store files are valid, the engine says the package's
+        # version). rpmbuild downloads the crates while it builds; Cargo.lock pins them.
+        run: |
+          git config --global --add safe.directory "$PWD"
+          ver="$(awk '/^\[workspace\.package\]/ { f = 1; next } /^\[/ { f = 0 } f && /^version[[:space:]]*=/ { gsub(/[" ]/, "", $3); print $3; exit }' Cargo.toml)"
+          test "$(rpmspec -q --qf '%{version}\n' --srpm packaging/soundmix.spec)" = "$ver" || { echo "packaging/soundmix.spec does not say $ver"; exit 1; }
+          mkdir -p ~/rpmbuild/SOURCES out
+          git archive --format=tar.gz --prefix="soundmix-$ver/" -o ~/rpmbuild/SOURCES/soundmix-"$ver".tar.gz HEAD
+          rpmbuild -bb packaging/soundmix.spec
+          # One package, for x86_64, and no debuginfo or other package next to it.
+          test "$(ls ~/rpmbuild/RPMS/x86_64 | wc -l)" -eq 1
+          test ! -e ~/rpmbuild/RPMS/noarch
+          cp ~/rpmbuild/RPMS/x86_64/soundmix-"$ver"-*.x86_64.rpm out/
+          test "$(rpm -qp --qf '%{name} %{version} %{arch}' out/soundmix-"$ver"-*.x86_64.rpm)" = "soundmix $ver x86_64"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: rpm
+          path: out/*.rpm
+          if-no-files-found: error
+          retention-days: 1
+
+  # The Fedora package on a fresh Fedora 44: install, check, remove, check.
+  rpm-test:
+    needs: [rpm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e  # pinned; bump on purpose
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: packaging
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: rpm
+          path: out
+      - name: Installs on Fedora
+        # The package's own repository file is switched off (once it is installed): this
+        # tests the file just built, not what the website serves. The check itself needs
+        # busctl, which is in systemd.
+        run: |
+          dnf install -y -q --setopt=install_weak_deps=False systemd >/dev/null
+          dnf install -y -q out/soundmix-[0-9]*.x86_64.rpm >/dev/null
+          soundmixd --version
+          bash packaging/package-smoke.sh | tee smoke.log
+          grep -q 'D-Bus starts the engine on demand' smoke.log   # the check must not be skipped
+          test -f /etc/yum.repos.d/soundmix.repo && test -f /etc/pki/rpm-gpg/RPM-GPG-KEY-soundmix
+          dnf remove -y -q --setopt=soundmix.enabled=0 soundmix >/dev/null
+          bash packaging/package-smoke.sh --removed    # nothing of it is left
+          test ! -e /etc/pki/rpm-gpg/RPM-GPG-KEY-soundmix
+
+  # The Arch package, built with makepkg on Arch.
+  arch:
+    if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'packages') && (github.event.action != 'labeled' || github.event.label.name == 'packages'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: archlinux@sha256:375a401bb3c6376b37f40b6dfa25067db37ec78d0b7af67ae6315f43a0184a9d  # pinned; bump on purpose
+    permissions:
+      contents: read
+    steps:
+      - name: Tools
+        run: pacman -Syu --noconfirm --needed base-devel git python rust gcc qt6-base qt6-declarative glib2 >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          useradd -m builder
+          chown -R builder "$PWD"
+          ver="$(awk '/^\[workspace\.package\]/ { f = 1; next } /^\[/ { f = 0 } f && /^version[[:space:]]*=/ { gsub(/[" ]/, "", $3); print $3; exit }' Cargo.toml)"
+          su builder -c "git config --global --add safe.directory '$PWD' && sh packaging/arch/build-pkg.sh '$ver' out"
+          test "$(python3 -I packaging/repo_index.py pkg-info out/soundmix-"$ver"-1-x86_64.pkg.tar.xz)" = "soundmix $ver-1 x86_64"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: arch
+          path: out/*.pkg.tar.xz
+          if-no-files-found: error
+          retention-days: 1
+
+  # The Arch package on a fresh Arch: install, check, remove, check.
+  arch-test:
+    needs: [arch]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: archlinux@sha256:375a401bb3c6376b37f40b6dfa25067db37ec78d0b7af67ae6315f43a0184a9d  # pinned; bump on purpose
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: packaging
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: arch
+          path: out
+      - name: Installs on Arch
+        # The file just built, not signed yet: pacman -U takes a local file as it is. The
+        # check itself needs busctl, which is in systemd.
+        run: |
+          pacman -Syu --noconfirm --needed systemd >/dev/null
+          pacman -U --noconfirm out/soundmix-*-x86_64.pkg.tar.xz >/dev/null
+          soundmixd --version
+          bash packaging/package-smoke.sh | tee smoke.log
+          grep -q 'D-Bus starts the engine on demand' smoke.log   # the check must not be skipped
+          pacman -R --noconfirm soundmix >/dev/null
+          bash packaging/package-smoke.sh --removed    # nothing of it is left

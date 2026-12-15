@@ -1,0 +1,38 @@
+# What `cargo deny check` enforces on every crate the engine is built from.
+# CI runs it on each pull request (.github/workflows/ci.yml).
+
+[graph]
+# The engine only ships for Linux on x86_64.
+targets = ["x86_64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+# Known vulnerabilities and unmaintained crates, from the RustSec database
+# (the same database `cargo audit` reads). Any hit fails the check.
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+# Only licences that allow shipping the engine under Apache-2.0.
+allow = ["Apache-2.0", "MIT", "BSD-3-Clause", "Unicode-3.0", "Zlib"]
+confidence-threshold = 0.93
+
+[bans]
+# No C libraries and no crate that builds or links one.
+multiple-versions = "warn"
+wildcards = "deny"
+deny = [
+    { crate = "libpulse-sys", reason = "the engine speaks the protocol in pure Rust" },
+    { crate = "pipewire-sys", reason = "the engine speaks the protocol in pure Rust" },
+    { crate = "openssl-sys", reason = "the engine has no network code" },
+    { crate = "cc", reason = "nothing in the engine compiles C" },
+    { crate = "bindgen", reason = "nothing in the engine binds C" },
+]
+
+[sources]
+# Crates come from crates.io only: no git dependencies, no other registries.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

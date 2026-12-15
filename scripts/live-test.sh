@@ -6,9 +6,18 @@
 # for a few seconds and changes that tone's volume, nothing else.
 #
 #   scripts/live-test.sh [path/to/soundmixd]
+#   scripts/live-test.sh --installed
+#
+# With --installed it starts nothing itself: the first D-Bus call must start
+# the installed systemd user unit (D-Bus activation), and the checks run
+# against that service, with its sandbox and system-call filter in force.
+# Set EXPECT_SANDBOX=1 where the kernel is known to have Landlock.
 set -euo pipefail
 
+INSTALLED=
+if [ "${1:-}" = --installed ]; then INSTALLED=1; shift; fi
 BIN=${1:-target/release/soundmixd}
+UNIT=soundmixd.service
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=$(mktemp -d)
 NAME=io.github.djshiye.SoundMix
@@ -22,7 +31,17 @@ check() { # check "description" "expected regex" "actual"
     if grep -Eq -- "$2" <<<"$3"; then pass=$((pass + 1)); echo "  ok    $1"
     else fail=$((fail + 1)); echo "  FAIL  $1"; echo "        wanted /$2/ got: $3"; fi
 }
-cleanup() { [ -n "${KEEP_LOG:-}" ] && cp "$WORK/daemon.log" "$KEEP_LOG"; kill "${TONE:-}" "${DAEMON:-}" "${MONITOR:-}" 2>/dev/null || true; rm -rf "$WORK"; }
+daemon_log() { # what the engine logged during this test
+    if [ -n "$INSTALLED" ]; then journalctl --user -u "$UNIT" --since "$STARTED" -o cat --no-pager 2>/dev/null || true
+    else cat "$WORK/daemon.log"; fi
+}
+cleanup() {
+    [ -n "${KEEP_LOG:-}" ] && daemon_log >"$KEEP_LOG"
+    for pid in "${TONE:-}" "${DAEMON:-}" "${MONITOR:-}"; do
+        if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
+    done
+    rm -rf "$WORK"
+}
 trap cleanup EXIT
 
 python3 - "$WORK/tone.wav" <<'PY'
@@ -33,11 +52,28 @@ with wave.open(sys.argv[1], "w") as w:
     w.writeframes(second * 120)
 PY
 
-SOUNDMIX_LOG=${SOUNDMIX_LOG:-info} "$BIN" 2>"$WORK/daemon.log" & DAEMON=$!
+STARTED=$(date '+%Y-%m-%d %H:%M:%S')
+if [ -n "$INSTALLED" ]; then
+    systemctl --user stop "$UNIT" 2>/dev/null || true
+else
+    SOUNDMIX_LOG=${SOUNDMIX_LOG:-info} "$BIN" 2>"$WORK/daemon.log" & DAEMON=$!
+fi
 dbus-monitor --session "type='signal',interface='$IFACE'" >"$WORK/signals.log" 2>&1 & MONITOR=$!
 sleep 1
 paplay --client-name="SoundMix Test" --stream-name="Test tone" "$WORK/tone.wav" & TONE=$!
 sleep 1.5
+
+if [ -n "$INSTALLED" ]; then
+    echo "Service"
+    check "the engine is not running before anyone asks" 'inactive|failed|unknown' "$(systemctl --user is-active "$UNIT" || true)"
+    check "the first D-Bus call starts it" '^u 1$' "$(busctl --user get-property "$NAME" "$OBJ" "$IFACE" ApiVersion 2>&1 || true)"
+    check "it runs as the systemd user unit" '^active$' "$(systemctl --user is-active "$UNIT" || true)"
+    pid=$(systemctl --user show "$UNIT" -p MainPID --value)
+    check "it can never gain privileges" 'NoNewPrivs:[[:space:]]+1' "$(grep NoNewPrivs "/proc/$pid/status" || true)"
+    check "the system-call filter is on" 'Seccomp:[[:space:]]+2' "$(grep '^Seccomp:' "/proc/$pid/status" || true)"
+    check "it runs as you, not as root" "^$(id -u)\$" "$(stat -c %u "/proc/$pid")"
+    sleep 1 # let it find the test tone
+fi
 
 echo "Streams"
 streams=$(call GetStreams)
@@ -102,10 +138,19 @@ signals=$(grep -o 'member=[A-Za-z]*' "$WORK/signals.log" | sort | uniq -c | tr '
 check "StreamAdded was signalled" 'StreamAdded' "$signals"
 check "StreamChanged was signalled" 'StreamChanged' "$signals"
 check "StreamRemoved was signalled" 'StreamRemoved' "$signals"
-check "the daemon logged no warnings" '^0$' "$(grep -ci 'warn\|error\|panic' "$WORK/daemon.log" || true)"
+log=$(daemon_log)
+check "the daemon logged no warnings" '^0$' "$(grep -ci 'warn\|error\|panic' <<<"$log" || true)"
+if [ -n "$INSTALLED" ]; then
+    check "the service is still healthy" '^active$' "$(systemctl --user is-active "$UNIT" || true)"
+    check "it was never restarted" '^0$' "$(systemctl --user show "$UNIT" -p NRestarts --value)"
+fi
+sandbox=$(grep -o 'filesystem sandbox: .*' <<<"$log" | head -1 || true)
+if [ -n "${EXPECT_SANDBOX:-}" ]; then
+    check "the filesystem sandbox is enforced" 'sandbox: (fully|partially) enforced' "$sandbox"
+fi
 
 echo
-# Informational: the kernel decides how much of the sandbox it can enforce.
-echo "$(grep -o 'filesystem sandbox: .*' "$WORK/daemon.log" || echo 'filesystem sandbox: not reported')"
+# The kernel decides how much of the sandbox it can enforce.
+echo "${sandbox:-filesystem sandbox: not reported}"
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
