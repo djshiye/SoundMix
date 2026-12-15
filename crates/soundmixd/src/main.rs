@@ -98,7 +98,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let engine = tokio::spawn(engine::Engine::new(cmd_rx, event_tx).run());
     let pump = tokio::spawn(dbus::pump_events(connection.clone(), event_rx));
-    let reaper = tokio::spawn(dbus::reap_watchers(connection.clone(), watchers, cmd_tx));
+    let mut reaper = tokio::spawn(dbus::reap_watchers(connection.clone(), watchers, cmd_tx));
 
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -106,11 +106,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         _ = terminate.recv() => tracing::info!("terminated"),
         _ = interrupt.recv() => tracing::info!("interrupted"),
         ended = engine => tracing::warn!(?ended, "the engine stopped"),
-        ended = pump => {
-            tracing::warn!(?ended, "the session bus went away");
-        }
+        ended = pump => tracing::warn!(?ended, "the session bus went away"),
+        // The reaper listens to the bus all the time, so it is the one that
+        // notices a bus that closed while nothing was being sent. Without
+        // this the engine would outlive its session.
+        ended = &mut reaper => tracing::warn!(?ended, "the session bus went away"),
     }
     reaper.abort();
-    connection.close().await?;
+    // The bus may already be gone, and then there is nothing left to close.
+    if let Err(error) = connection.close().await {
+        tracing::debug!(%error, "closing the bus connection");
+    }
     Ok(())
 }

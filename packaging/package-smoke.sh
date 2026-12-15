@@ -57,17 +57,41 @@ fi
 # The mixer links against this system's Qt and finds its QML modules (no display needed).
 if ldd /usr/bin/soundmix-mixer | grep -q 'not found'; then bad "soundmix-mixer has missing libraries"; else ok "soundmix-mixer finds its libraries"; fi
 
-# The engine starts and answers on a session bus, started on demand by D-Bus itself.
+# The engine starts and answers on a session bus, started on demand by D-Bus itself,
+# and stops again when that session ends.
 run_engine_check() {
     local reply
     reply="$(busctl --user get-property io.github.djshiye.SoundMix /io/github/djshiye/SoundMix \
         io.github.djshiye.SoundMix.Mixer1 ApiVersion 2>&1)" || true
     if [ "$reply" = "u 1" ]; then ok "D-Bus starts the engine on demand and it answers"; else bad "engine on D-Bus: $reply"; fi
 }
+engines() {
+    local exe
+    for exe in /proc/[0-9]*/exe; do
+        if [ "$(readlink "$exe" 2>/dev/null)" = /usr/bin/soundmixd ]; then
+            exe="${exe#/proc/}"; echo "${exe%/exe}"
+        fi
+    done
+}
 if command -v busctl >/dev/null 2>&1 && command -v dbus-run-session >/dev/null 2>&1; then
+    before="$(engines)"
     export -f run_engine_check ok bad
     # A private bus has no systemd behind it, so D-Bus runs the Exec= line itself.
     dbus-run-session -- bash -c run_engine_check || fail=1
+    # The private bus is gone now. The engine it started must leave with it.
+    left=
+    for _ in $(seq 1 30); do
+        left="$(comm -13 <(echo "$before") <(engines))"
+        [ -z "$left" ] && break
+        sleep 0.1
+    done
+    if [ -z "$left" ]; then
+        ok "the engine stops when its session ends"
+    else
+        bad "the engine is still running after its session ended"
+        # Stop what this check started, so nothing is left holding the output open.
+        for pid in $left; do kill "$pid" 2>/dev/null || true; done
+    fi
 else
     echo "  skip  engine on D-Bus (busctl or dbus-run-session not installed)"
 fi

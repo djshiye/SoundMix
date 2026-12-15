@@ -165,9 +165,10 @@ jobs:
       - name: Installs on Fedora
         # The package's own repository file is switched off (once it is installed): this
         # tests the file just built, not what the website serves. The check itself needs
-        # busctl, which is in systemd.
+        # busctl (in systemd) and dbus-run-session (in dbus-daemon; Fedora's own session
+        # bus is dbus-broker, which starts services the same way).
         run: |
-          dnf install -y -q --setopt=install_weak_deps=False systemd >/dev/null
+          dnf install -y -q --setopt=install_weak_deps=False systemd dbus-daemon >/dev/null
           dnf install -y -q out/soundmix-[0-9]*.x86_64.rpm >/dev/null
           soundmixd --version
           bash packaging/package-smoke.sh | tee smoke.log

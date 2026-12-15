@@ -179,6 +179,11 @@ jobs:
         # Ubuntu's kernel has Landlock, so the sandbox must report itself enforced.
         run: EXPECT_SANDBOX=1 KEEP_LOG="$RUNNER_TEMP/soundmixd.log" bash scripts/live-test.sh --installed
 
+      - name: The engine leaves when its session bus goes away
+        # On a private bus with no sound server: nothing to send, so only listening
+        # to the bus tells the engine that its session has ended.
+        run: bash scripts/bus-gone-test.sh target/release/soundmixd
+
       - name: The service also starts where user namespaces are refused
         # Stock Ubuntu desktops refuse user namespaces to unconfined programs. The
         # unit's ProtectSystem/ProtectHome/PrivateTmp lines need them, so systemd must
