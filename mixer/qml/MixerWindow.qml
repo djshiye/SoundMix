@@ -1,22 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // The SoundMix mixer window: a small mixing desk with one fader per app.
 //
-// `engine` is the only thing this window talks to. It mirrors the engine's
-// D-Bus contract (docs/dbus-api.md):
+// `engine` is the only thing this window talks to (src/engine.rs, or
+// MockEngine.qml for previews):
 //
 //   state        "connecting" · "connected" · "missing" · "outdated"
-//   streamsJson  JSON array of stream records
-//   outputJson   JSON object for the output device, or "" if not offered
-//   levels(json) signal, JSON array of [id, peak]; id 0 is the output
-//   setVolume(id, volume) · setMute(id, muted)
+//   appsJson     JSON array with one record per app:
+//                {key, name, icon, titles, volume, muted, active, streams}
+//   outputJson   JSON object {description, volume, muted}, or "" if none
+//   levels(json) signal, {"output": peak, "apps": {key: peak}}
+//   setAppVolume(key, volume) · setAppMute(key, muted)
 //   setOutputVolume(volume) · setOutputMute(muted)
 //   watchLevels(enable) · retry()
+//
+// Only public Qt modules are used: QtQuick, QtQuick.Layouts and QtCore.
+import QtCore
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
-import Qt.labs.settings
 
-ApplicationWindow {
+Window {
     id: window
 
     required property QtObject engine
@@ -49,74 +51,84 @@ ApplicationWindow {
     property real outputPeak: 0
     property bool metersSeen: false
 
-    ListModel { id: streams }
+    ListModel { id: apps }
+
+    function subtitleFor(record) {
+        const titles = record.titles || [];
+        if (titles.length === 1)
+            return titles[0];
+        return record.streams > 1 ? qsTr("%1 streams").arg(record.streams) : "";
+    }
 
     // Keep the list in step with the engine without rebuilding it, so faders
-    // never jump and strips animate in and out.
-    function syncStreams() {
+    // never jump and channels animate in and out. The engine side sends the
+    // apps in the order they should be shown.
+    function syncApps() {
         let records = [];
         try {
-            records = JSON.parse(engine.streamsJson || "[]");
+            records = JSON.parse(engine.appsJson || "[]");
         } catch (error) {
-            console.warn("SoundMix: bad stream list from the engine:", error);
+            console.warn("SoundMix: bad app list from the engine:", error);
         }
-        const wanted = new Set(records.map(r => r.id));
-        for (let i = streams.count - 1; i >= 0; i--) {
-            if (!wanted.has(streams.get(i).streamId))
-                streams.remove(i);
+        const wanted = new Set(records.map(r => r.key));
+        for (let i = apps.count - 1; i >= 0; i--) {
+            if (!wanted.has(apps.get(i).appKey))
+                apps.remove(i);
         }
-        for (const r of records) {
+        records.forEach((r, position) => {
             const row = {
-                streamId: r.id,
-                appName: r.app_name || qsTr("Unknown app"),
-                iconName: r.icon_name || "",
-                title: r.title || "",
+                appKey: r.key,
+                appName: r.name || qsTr("Unknown app"),
+                iconSource: r.icon || "",
+                subtitle: subtitleFor(r),
                 volume: Number(r.volume) || 0,
                 muted: r.muted === true,
                 active: r.active !== false,
             };
             let index = -1;
-            for (let i = 0; i < streams.count; i++) {
-                if (streams.get(i).streamId === r.id) {
+            for (let i = position; i < apps.count; i++) {
+                if (apps.get(i).appKey === r.key) {
                     index = i;
                     break;
                 }
             }
-            if (index >= 0)
-                streams.set(index, row);
-            else
-                streams.append(Object.assign({peak: 0}, row));
-        }
+            if (index < 0) {
+                apps.insert(position, Object.assign({peak: 0}, row));
+            } else {
+                if (index !== position)
+                    apps.move(index, position, 1);
+                apps.set(position, row);
+            }
+        });
     }
 
     function applyLevels(json) {
-        let peaks;
+        let report;
         try {
-            peaks = JSON.parse(json);
+            report = JSON.parse(json);
         } catch (error) {
             return;
         }
         metersSeen = true;
-        // The engine reports a stream going silent once (a single 0) and then
-        // leaves it out, so only touch the ids that are in this message.
-        const byId = new Map(peaks);
-        if (byId.has(0))
-            outputPeak = byId.get(0);
-        for (let i = 0; i < streams.count; i++) {
-            const id = streams.get(i).streamId;
-            if (byId.has(id))
-                streams.setProperty(i, "peak", byId.get(id));
+        // Only what changed is in the report; everything else keeps its level.
+        if (typeof report.output === "number")
+            outputPeak = report.output;
+        const peaks = report.apps || {};
+        for (let i = 0; i < apps.count; i++) {
+            const peak = peaks[apps.get(i).appKey];
+            if (typeof peak === "number")
+                apps.setProperty(i, "peak", peak);
         }
     }
 
     Connections {
         target: window.engine
-        function onStreamsJsonChanged() { window.syncStreams(); }
+        function onAppsJsonChanged() { window.syncApps(); }
         function onLevels(json) { window.applyLevels(json); }
         function onStateChanged() {
             if (!window.connected)
                 window.metersSeen = false;
-            window.syncStreams();
+            window.syncApps();
         }
     }
 
@@ -124,7 +136,7 @@ ApplicationWindow {
     readonly property bool wantLevels: connected && visible && visibility !== Window.Minimized
     onWantLevelsChanged: engine.watchLevels(wantLevels)
     Component.onCompleted: {
-        syncStreams();
+        syncApps();
         engine.watchLevels(wantLevels);
     }
     onClosing: engine.watchLevels(false)
@@ -154,8 +166,8 @@ ApplicationWindow {
                         if (!window.connected)
                             return qsTr("Not connected");
                         let playing = 0;
-                        for (let i = 0; i < streams.count; i++)
-                            playing += streams.get(i).active ? 1 : 0;
+                        for (let i = 0; i < apps.count; i++)
+                            playing += apps.get(i).active ? 1 : 0;
                         return playing === 0 ? qsTr("Nothing is playing")
                              : playing === 1 ? qsTr("1 app is playing")
                              : qsTr("%1 apps are playing").arg(playing);
@@ -216,25 +228,24 @@ ApplicationWindow {
                 orientation: ListView.Horizontal
                 spacing: 12
                 clip: true
-                model: streams
+                model: apps
                 boundsBehavior: Flickable.StopAtBounds
                 keyNavigationEnabled: true
                 activeFocusOnTab: true
                 highlightFollowsCurrentItem: true
-                ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
+                readonly property bool overflows: contentWidth > width + 1
 
                 delegate: ChannelStrip {
                     required property int index
-                    required property int streamId
+                    required property string appKey
                     required property string appName
-                    required property string title
                     required property var model
 
-                    height: ListView.view.height - (ListView.view.contentWidth > ListView.view.width ? 14 : 0)
+                    height: ListView.view.height - (ListView.view.overflows ? 14 : 0)
                     theme: window.theme
                     name: appName
-                    subtitle: title
-                    iconName: model.iconName
+                    subtitle: model.subtitle
+                    iconSource: model.iconSource
                     volume: model.volume
                     muted: model.muted
                     active: model.active
@@ -243,8 +254,51 @@ ApplicationWindow {
                     meterVisible: window.metersSeen && model.active
                     focus: ListView.isCurrentItem
                     onActiveFocusChanged: if (activeFocus) ListView.view.currentIndex = index
-                    onVolumeRequested: volume => window.engine.setVolume(streamId, volume)
-                    onMuteRequested: muted => window.engine.setMute(streamId, muted)
+                    onVolumeRequested: volume => window.engine.setAppVolume(appKey, volume)
+                    onMuteRequested: muted => window.engine.setAppMute(appKey, muted)
+                }
+
+                // Scroll bar: shows where you are in a long row of apps and
+                // can be dragged.
+                Rectangle {
+                    id: scrollTrack
+                    visible: list.overflows
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 6
+                    radius: 3
+                    color: "transparent"
+
+                    Rectangle {
+                        id: scrollThumb
+                        height: parent.height
+                        radius: parent.radius
+                        width: Math.max(32, list.visibleArea.widthRatio * scrollTrack.width)
+                        color: theme.highContrast ? theme.text : theme.dim
+                        opacity: scrollDrag.active || scrollHover.hovered ? 0.9 : 0.5
+                        Behavior on opacity { NumberAnimation { duration: theme.quick } }
+
+                        readonly property real travel: scrollTrack.width - width
+                        readonly property real scrollable: list.contentWidth - list.width
+                        Binding on x {
+                            when: !scrollDrag.active
+                            value: scrollThumb.scrollable > 0
+                                ? (list.contentX - list.originX) / scrollThumb.scrollable * scrollThumb.travel : 0
+                        }
+                        onXChanged: {
+                            if (scrollDrag.active && travel > 0)
+                                list.contentX = list.originX + x / travel * scrollable;
+                        }
+
+                        HoverHandler { id: scrollHover }
+                        DragHandler {
+                            id: scrollDrag
+                            yAxis.enabled: false
+                            xAxis.minimum: 0
+                            xAxis.maximum: scrollThumb.travel
+                        }
+                    }
                 }
 
                 add: Transition {
@@ -268,7 +322,7 @@ ApplicationWindow {
                     anchors.centerIn: parent
                     width: Math.min(parent.width - 32, 340)
                     spacing: 6
-                    visible: streams.count === 0
+                    visible: apps.count === 0
                     Glyph {
                         Layout.alignment: Qt.AlignHCenter
                         Layout.preferredWidth: 56
@@ -280,6 +334,8 @@ ApplicationWindow {
                     Text {
                         Layout.fillWidth: true
                         text: qsTr("Nothing is playing")
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
                         color: theme.text
                         font.pixelSize: 18
                         font.weight: Font.DemiBold
@@ -308,11 +364,32 @@ ApplicationWindow {
                 width: Math.min(parent.width - 32, 420)
                 spacing: 8
 
-                BusyIndicator {
+                // Three dots that take turns, while the engine is starting.
+                Row {
                     Layout.alignment: Qt.AlignHCenter
-                    running: window.engine.state === "connecting"
-                    visible: running
-                    palette.dark: theme.accent
+                    Layout.bottomMargin: 8
+                    spacing: 8
+                    visible: window.engine.state === "connecting"
+                    Repeater {
+                        model: 3
+                        Rectangle {
+                            id: dot
+                            required property int index
+                            width: 10
+                            height: 10
+                            radius: 5
+                            color: theme.accent
+                            opacity: 0.25
+                            SequentialAnimation on opacity {
+                                running: dot.visible
+                                loops: Animation.Infinite
+                                PauseAnimation { duration: dot.index * 160 }
+                                NumberAnimation { to: 1; duration: 320; easing.type: Easing.OutCubic }
+                                NumberAnimation { to: 0.25; duration: 320; easing.type: Easing.InCubic }
+                                PauseAnimation { duration: (2 - dot.index) * 160 }
+                            }
+                        }
+                    }
                 }
                 Glyph {
                     Layout.alignment: Qt.AlignHCenter
@@ -330,6 +407,8 @@ ApplicationWindow {
                     font.weight: Font.DemiBold
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
                     text: window.engine.state === "connecting" ? qsTr("Connecting to the SoundMix engine…")
                         : window.engine.state === "outdated" ? qsTr("SoundMix needs an update")
                         : qsTr("The SoundMix engine is not running")
@@ -341,6 +420,8 @@ ApplicationWindow {
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
                     visible: window.engine.state !== "connecting"
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
                     text: window.engine.state === "outdated"
                         ? qsTr("This window and the engine are different versions. Update SoundMix with your package manager, then try again.")
                         : qsTr("The engine is the small background service that talks to your sound system. It may have stopped, or it may not be installed.")
@@ -384,7 +465,7 @@ ApplicationWindow {
         // ---- Hint --------------------------------------------------------
         Text {
             Layout.fillWidth: true
-            visible: window.connected && streams.count > 0
+            visible: window.connected && apps.count > 0
             text: qsTr("Scroll or drag a fader · double-click for 100% · ↑ ↓ adjust · M mutes")
             color: theme.dim
             font.pixelSize: 12
