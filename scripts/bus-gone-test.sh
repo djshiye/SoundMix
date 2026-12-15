@@ -8,6 +8,9 @@
 # Starts a private session bus in a private directory. Needs dbus-daemon and busctl.
 set -euo pipefail
 bin="${1:-target/release/soundmixd}"
+for tool in dbus-daemon busctl; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "FAIL  this test needs $tool, which is not installed"; exit 2; }
+done
 dir="$(mktemp -d)"
 bus_pid=""; engine_pid=""
 cleanup() {

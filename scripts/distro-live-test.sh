@@ -23,7 +23,7 @@ name="soundmix-live-$distro-$$"
 
 case "$distro" in
     ubuntu)
-        setup='apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends systemd systemd-sysv libpam-systemd dbus-user-session pipewire pipewire-pulse wireplumber pulseaudio-utils gjs gir1.2-glib-2.0 python3 >/dev/null'
+        setup='apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends systemd systemd-sysv libpam-systemd dbus-user-session dbus-daemon dbus-bin pipewire pipewire-pulse wireplumber pulseaudio-utils gjs gir1.2-glib-2.0 python3 >/dev/null'
         shell_version="apt-cache policy gnome-shell | sed -n 's/ *Candidate: //p'"
         ;;
     fedora)
@@ -79,6 +79,8 @@ user() {
         -e "XDG_RUNTIME_DIR=/run/user/$uid" -e "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" \
         -e EXPECT_SANDBOX=1 "$name" "$@"
 }
+
+echo "session bus: $(user bash -c 'cat "/proc/$(systemctl --user show dbus.service -p MainPID --value)/comm"' 2>/dev/null || echo unknown)"
 
 echo "--- audio"
 user systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service

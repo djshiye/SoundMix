@@ -139,7 +139,9 @@ for left in /etc/yum.repos.d/soundmix-setup.repo /etc/apt/sources.list.d/soundmi
 done
 
 say "The installed package"
-bash "$here/packaging/package-smoke.sh"
+bash "$here/packaging/package-smoke.sh" | tee "$work/smoke.log"
+# The engine check must have run, not been skipped for a missing tool.
+grep -q 'D-Bus starts the engine on demand' "$work/smoke.log" || { echo "FAIL  the engine check was skipped"; exit 1; }
 
 # ---- 6. the update path ----------------------------------------------------------------
 say "Updates: the repository entry the package manager keeps"

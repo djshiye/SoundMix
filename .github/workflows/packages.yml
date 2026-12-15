@@ -91,8 +91,11 @@ jobs:
           path: out
       - name: Installs on Ubuntu
         # Not signed yet, and not from the repository: this installs the file just built.
+        # The check itself needs dbus-run-session (in dbus-daemon; Ubuntu's own session
+        # bus is dbus-broker, which starts services the same way).
         run: |
           apt-get update -qq
+          apt-get install -y -qq --no-install-recommends dbus-daemon >/dev/null
           apt-get install -y -qq ./out/soundmix_*_amd64.deb >/dev/null
           soundmixd --version
           bash packaging/package-smoke.sh | tee smoke.log
@@ -258,7 +261,7 @@ jobs:
             artifact: deb
             file: "out/soundmix_*_amd64.deb"
             image: ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd  # pinned; bump on purpose
-            tools: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo gnupg python3 curl wget ca-certificates
+            tools: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo gnupg python3 curl wget ca-certificates dbus-daemon
           - kind: pacman
             artifact: arch
             file: "out/soundmix-*-x86_64.pkg.tar.xz"

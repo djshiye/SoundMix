@@ -44,6 +44,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# A missing tool must stop the test by name, not surface later as a check that
+# quietly found nothing.
+for tool in pactl paplay busctl dbus-monitor gjs python3 awk; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "FAIL  this test needs $tool, which is not installed"; exit 2; }
+done
+
 python3 - "$WORK/tone.wav" <<'PY'
 import math, struct, sys, wave
 with wave.open(sys.argv[1], "w") as w:
@@ -134,7 +140,7 @@ check "meters stop when the watcher vanishes" '^0$' "$(pactl list short source-o
 echo "Lifecycle"
 kill "$TONE"; sleep 0.5
 check "a stopped app disappears" '^0$' "$(call GetStreams | grep -c 'SoundMix Test' || true)"
-signals=$(grep -o 'member=[A-Za-z]*' "$WORK/signals.log" | sort | uniq -c | tr '\n' ' ')
+signals=$(grep -o 'member=[A-Za-z]*' "$WORK/signals.log" | sort | uniq -c | tr '\n' ' ' || true)
 check "StreamAdded was signalled" 'StreamAdded' "$signals"
 check "StreamChanged was signalled" 'StreamChanged' "$signals"
 check "StreamRemoved was signalled" 'StreamRemoved' "$signals"
