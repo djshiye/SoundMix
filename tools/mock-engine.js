@@ -9,6 +9,8 @@
 //   gjs -m tools/mock-engine.js --api=2    # pretend to be an incompatible engine
 //   gjs -m tools/mock-engine.js --many     # a long list, to test scrolling
 //   gjs -m tools/mock-engine.js --empty    # nothing is playing
+//   gjs -m tools/mock-engine.js --churn    # an app comes and one goes while a
+//                                          # client is still reading the snapshot
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -75,6 +77,9 @@ const TYPES = {id: 'u', volume: 'd', muted: 'b', active: 'b'};
 const pack = record => Object.fromEntries(Object.entries(record)
     .map(([key, value]) => [key, new GLib.Variant(TYPES[key] ?? 's', value)]));
 
+const churn = ARGV.includes('--churn');
+let churned = false;
+
 const badVolume = v => !Number.isFinite(v) || v < 0 || v > 1.5;
 let watchers = 0;
 let meterStreams = [];
@@ -96,8 +101,22 @@ class MockEngine {
         return streams.map(pack);
     }
 
-    GetOutput() {
-        return pack(output);
+    GetOutputAsync(_parameters, invocation) {
+        // --churn: a stream starts and another one ends after GetStreams was
+        // answered but before GetOutput is. A client that only starts to
+        // listen once it has both answers misses both changes.
+        if (churn && !churned) {
+            churned = true;
+            const gone = streams.findIndex(s => s.id === 44);
+            if (gone >= 0) {
+                streams.splice(gone, 1);
+                this.dbus.emit_signal('StreamRemoved', new GLib.Variant('(u)', [44]));
+            }
+            const added = {id: 46, app_key: 'org.gnome.Lollypop', app_name: 'Lollypop', icon_name: 'org.gnome.Lollypop', title: 'Radio', volume: 0.6, muted: false, active: true};
+            streams.push(added);
+            this.dbus.emit_signal('StreamAdded', new GLib.Variant('(a{sv})', [pack(added)]));
+        }
+        invocation.return_value(new GLib.Variant('(a{sv})', [pack(output)]));
     }
 
     WatchLevels(enable) {

@@ -244,6 +244,33 @@ class Driver {
         await sleep(300);
     }
 
+    pressButton() {
+        this._pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY,
+            Clutter.ButtonState.PRESSED);
+    }
+
+    releaseButton() {
+        this._pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY,
+            Clutter.ButtonState.RELEASED);
+    }
+
+    /** Changes one stream's volume on the engine side, as another app would. */
+    engineSetVolume(id, volume) {
+        return new Promise(resolve => {
+            Gio.DBus.session.call(BUS_NAME, '/io/github/djshiye/SoundMix',
+                'io.github.djshiye.SoundMix.Mixer1', 'SetVolume',
+                new GLib.Variant('(ud)', [id, volume]), null,
+                Gio.DBusCallFlags.NO_AUTO_START, 2000, null, (connection, result) => {
+                    try {
+                        connection.call_finish(result);
+                    } catch (e) {
+                        this.lines.push(`# SetVolume failed: ${e.message}`);
+                    }
+                    resolve();
+                });
+        });
+    }
+
     engineWatchers() {
         return new Promise(resolve => {
             Gio.DBus.session.call(BUS_NAME, '/io/github/djshiye/SoundMix',
@@ -760,8 +787,69 @@ async function testIntegration(t) {
         await until(() => t.mixer.meterStreams.length === 0, 4000));
 }
 
+// Timing problems found in the December 2026 bug hunt. Each check failed
+// before its fix.
+async function testRaces(t) {
+    // Changes the engine makes while the popup is still reading its first
+    // snapshot must not be lost.
+    await t.startEngine('--churn');
+    await t.openPopup();
+    const names = [...t.indicator._rows.values()].map(row => row._name).sort();
+    t.check('an app that starts while the popup connects gets a row',
+        names.includes('Lollypop'));
+    t.check('an app that ends while the popup connects loses its row',
+        !names.includes('Celluloid'));
+
+    // Two quick presses of mute, faster than the engine answers, are a mute
+    // and an unmute, not two mutes.
+    const before = t.actual('Rhythmbox')[1];
+    t.row('Rhythmbox').emit('mute-toggled');
+    t.row('Rhythmbox').emit('mute-toggled');
+    await sleep(800);
+    t.check('two quick mute presses leave the app as it was',
+        t.actual('Rhythmbox')[1], before);
+    t.check('two quick mute presses: the row agrees',
+        t.shown('Rhythmbox')[1], before);
+
+    // One volume step on an app with two streams updates the list once per
+    // burst of changes, not once per stream.
+    let syncs = 0;
+    const indicator = t.indicator;
+    const realSync = indicator._syncApps;
+    indicator._syncApps = function (...args) {
+        syncs++;
+        return realSync.apply(this, args);
+    };
+    t.mixer.setAppVolume('org.gnome.Epiphany', 0.5);
+    await sleep(800);
+    delete indicator._syncApps;
+    t.lines.push(`# one volume step on a two-stream app: ${syncs} list updates`);
+    t.check('one volume step: at most 2 list updates', syncs <= 2);
+
+    // An update from the engine while the user holds the slider still must
+    // not move the knob away from the pointer.
+    const slider = t.row('Web')._slider;
+    await t.moveTo(slider, 0.3);
+    t.pressButton();
+    await sleep(100);
+    await t.moveTo(slider, 0.6);
+    await sleep(600); // longer than the popup holds its own value
+    const held = slider.value;
+    await t.engineSetVolume(45, 0.95);
+    await sleep(300);
+    await t.engineSetVolume(45, 0.95);
+    await sleep(300);
+    t.check(`the knob stays under the pointer during a drag (${held.toFixed(2)} → ` +
+        `${slider.value.toFixed(2)})`, Math.abs(slider.value - held) < 0.02);
+    t.releaseButton();
+    await sleep(400);
+    t.check('after the drag the knob shows the volume',
+        Math.abs(slider.value - t.row('Web')._volume) < 0.01);
+    await t.closePopup();
+}
+
 const SUITES = [testPointer, testKeyboard, testTopBarIcon, testEngineStates, testLongList,
-    testAccessibility, testWithoutEngine, testMicrophoneIcon, testSettings, testLifecycle];
+    testAccessibility, testWithoutEngine, testMicrophoneIcon, testSettings, testLifecycle, testRaces];
 
 // Disabling the extension under test makes the shell restart every extension
 // loaded after it, this one included. The checks must still run only once.
