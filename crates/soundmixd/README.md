@@ -138,6 +138,13 @@ the `--installed` test on a GitHub runner with PipeWire and with PulseAudio,
 and on booted Fedora 45, Ubuntu 26.10 and Arch Linux, the releases that ship
 GNOME 51 (`scripts/distro-live-test.sh`).
 
+When the packages are built (`.github/workflows/packages.yml`), one more test
+runs the whole product: `scripts/integration-test.sh` installs the built
+Ubuntu package on a booted Ubuntu 26.10, logs a user in, plays three apps and
+runs the popup and the mixer window against the packaged engine
+(`tests/integration/run.sh`). It fails unless the packaged user service is
+the one that owns the D-Bus name.
+
 Try it by hand:
 
 ```sh
