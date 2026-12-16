@@ -662,6 +662,9 @@ export class Mixer extends Signals.EventEmitter {
     }
 
     watchLevels(enable) {
+        // The engine does not repeat a level that stays the same, so a level
+        // kept from before the popup closed would stay up when it opens.
+        this._levels.clear();
         this._engine.watchLevels(enable);
     }
 
