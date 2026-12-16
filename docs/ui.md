@@ -65,7 +65,7 @@ Keyboard, high contrast, right-to-left and the names a screen reader reads are c
 
 ### The microphone icon
 
-The level meters work by listening to what your speakers play. GNOME treats anything that listens as a recording, and has a short list of volume tools it ignores for exactly that reason. The extension adds SoundMix's own meters to that list, and nothing else: any real recording, from any app, lights the microphone icon as before. One known gap: if the extension is turned off and only the mixer window is open next to another volume tool, the icon can show while the window is open.
+The level meters work by listening to what your speakers play. GNOME treats anything that listens as a recording, and has a short list of volume tools it ignores for exactly that reason. The extension adds SoundMix's own meters to that list, and nothing else. A meter is not recognised by its name, which any program could copy: the engine tells the extension exactly which streams it opened, and only those are ignored. Any real recording, from any app, lights the microphone icon as before. One known gap: if the extension is turned off and only the mixer window is open next to another volume tool, the icon can show while the window is open.
 
 ## Settings
 

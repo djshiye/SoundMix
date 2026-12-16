@@ -18,6 +18,7 @@ const IFACE = `
   <interface name="io.github.djshiye.SoundMix.Mixer1">
     <property name="ApiVersion" type="u" access="read"/>
     <property name="Backend" type="s" access="read"/>
+    <property name="MeterStreams" type="au" access="read"/>
     <method name="GetStreams"><arg type="aa{sv}" direction="out"/></method>
     <method name="SetVolume"><arg type="u" direction="in"/><arg type="d" direction="in"/></method>
     <method name="SetMute"><arg type="u" direction="in"/><arg type="b" direction="in"/></method>
@@ -35,11 +36,14 @@ const IFACE = `
   </interface>
 </node>`;
 
-// Only the mock has this; the tests ask it how many clients watch levels.
+// Only the mock has this. The tests ask it how many clients watch levels, and
+// tell it which recording streams to list as its meters (the real engine
+// lists the ones it opened itself).
 const CONTROL_IFACE = `
 <node>
   <interface name="io.github.djshiye.SoundMix.MockControl">
     <method name="Watchers"><arg type="u" direction="out"/></method>
+    <method name="SetMeterStreams"><arg type="au" direction="in"/></method>
   </interface>
 </node>`;
 
@@ -69,6 +73,7 @@ const pack = record => Object.fromEntries(Object.entries(record)
 
 const badVolume = v => !Number.isFinite(v) || v < 0 || v > 1.5;
 let watchers = 0;
+let meterStreams = [];
 
 class MockEngine {
     get ApiVersion() {
@@ -77,6 +82,10 @@ class MockEngine {
 
     get Backend() {
         return 'mock';
+    }
+
+    get MeterStreams() {
+        return meterStreams;
     }
 
     GetStreams() {
@@ -149,7 +158,13 @@ class MockEngine {
 
 const engine = new MockEngine();
 engine.dbus = Gio.DBusExportedObject.wrapJSObject(IFACE, engine);
-const control = Gio.DBusExportedObject.wrapJSObject(CONTROL_IFACE, {Watchers: () => watchers});
+const control = Gio.DBusExportedObject.wrapJSObject(CONTROL_IFACE, {
+    Watchers: () => watchers,
+    SetMeterStreams(indexes) {
+        meterStreams = indexes;
+        engine.dbus.emit_property_changed('MeterStreams', new GLib.Variant('au', indexes));
+    },
+});
 
 const loop = new GLib.MainLoop(null, false);
 Gio.bus_own_name(Gio.BusType.SESSION, 'io.github.djshiye.SoundMix', Gio.BusNameOwnerFlags.NONE,

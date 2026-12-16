@@ -17,7 +17,7 @@ export default class SoundMixExtension extends Extension {
         this._mixer = new Mixer();
         this._indicator = new SoundMixIndicator(this, this._mixer, this._settings);
         Main.panel.addToStatusArea(this.uuid, this._indicator, 0, 'right');
-        this._micFix = new MeterMicIndicatorFix();
+        this._micFix = new MeterMicIndicatorFix(this._mixer);
 
         Main.wm.addKeybinding(
             SHORTCUT_KEY,

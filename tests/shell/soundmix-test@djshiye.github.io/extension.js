@@ -258,6 +258,22 @@ class Driver {
         });
     }
 
+    setMeterStreams(indexes) {
+        return new Promise(resolve => {
+            Gio.DBus.session.call(BUS_NAME, '/io/github/djshiye/SoundMix',
+                'io.github.djshiye.SoundMix.MockControl', 'SetMeterStreams',
+                new GLib.Variant('(au)', [indexes]), null,
+                Gio.DBusCallFlags.NO_AUTO_START, 2000, null, (connection, result) => {
+                    try {
+                        connection.call_finish(result);
+                    } catch (e) {
+                        this.lines.push(`# SetMeterStreams failed: ${e.message}`);
+                    }
+                    resolve();
+                });
+        });
+    }
+
     async screenshot(name) {
         const directory = GLib.getenv('SOUNDMIX_TEST_SHOTS');
         if (!directory)
@@ -488,24 +504,40 @@ async function testMicrophoneIcon(t) {
         return;
     }
     const micIcon = Main.panel.statusArea.quickSettings._volumeInput;
+    const control = micIcon._input._control;
     const record = (...args) => Gio.Subprocess.new(['parec', ...args],
         Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE);
     const settle = () => sleep(1200);
+    // What the real engine does by itself: list the streams it opened.
+    const listMeters = async listed => {
+        const indexes = listed
+            ? control.get_source_outputs()
+                .filter(stream => stream.get_application_id() === 'io.github.djshiye.SoundMix')
+                .map(stream => stream.index)
+            : [];
+        await t.setMeterStreams(indexes);
+        await settle();
+        return indexes.length;
+    };
 
+    await t.startEngine();
     t.check('microphone icon is off when nothing records', micIcon.visible, false);
 
     const meter = record('--device=speakers.monitor', '--client-name=SoundMix',
         '--stream-name=Peak detect', '--property=application.id=io.github.djshiye.SoundMix');
     await settle();
-    t.check('the engine\'s level meter does not light the microphone icon',
+    t.check('a level meter on its own does not light the microphone icon',
         micIcon.visible, false);
 
-    // The case the extension's fix exists for on GNOME 51: a volume tool that
-    // GNOME itself ignores keeps the microphone open for its own level bar.
+    // The case the extension's fix exists for: a volume tool that GNOME
+    // itself ignores keeps the microphone open for its own level bar.
     const volumeTool = record('--device=microphone', '--client-name=Volume Control',
         '--property=application.id=org.PulseAudio.pavucontrol');
     await settle();
-    t.check('a meter next to an open volume tool does not light the icon either',
+    t.check('next to an open volume tool, a stream that only calls itself a SoundMix meter lights it',
+        micIcon.visible, true);
+    t.check('the engine lists that stream as one of its meters', await listMeters(true), 1);
+    t.check('and now the icon is off: the engine\'s word counts, not the name',
         micIcon.visible, false);
 
     Main.extensionManager.disableExtension(TARGET);
@@ -514,28 +546,40 @@ async function testMicrophoneIcon(t) {
         micIcon.visible, true);
     Main.extensionManager.enableExtension(TARGET);
     await until(() => !!t.indicator);
+    await until(() => t.mixer.engineState === 'connected');
     await settle();
     t.check('off again once the extension is back on', micIcon.visible, false);
+
+    await listMeters(false);
+    t.check('the engine drops it from its list: the icon is back', micIcon.visible, true);
+
+    // A meter shows up a moment before the engine can list it. Right after
+    // the popup asks for levels it gets a short benefit of the doubt, so the
+    // icon does not blink on every open.
+    t.mixer.watchLevels(true);
+    micIcon._input._maybeShowInput();
+    t.check('just after levels are asked for, an unlisted meter is given a moment',
+        micIcon.visible, false);
+    await settle();
+    t.check('but only a moment: still unlisted, the icon is on', micIcon.visible, true);
+    t.mixer.watchLevels(false);
+    await listMeters(true);
+    t.check('listed again: off', micIcon.visible, false);
+
     volumeTool.force_exit();
     await settle();
 
     const recorder = record('--device=microphone');
     await settle();
-    t.check('a real recording lights the microphone icon, meter or not',
+    t.check('a real recording lights the microphone icon, meters or not',
         micIcon.visible, true);
     recorder.force_exit();
     await settle();
     t.check('and the icon goes off when that recording ends', micIcon.visible, false);
 
-    const impostor = record('--device=microphone', '--client-name=SoundMix',
-        '--stream-name=Something else',
-        '--property=application.id=io.github.djshiye.SoundMix');
-    await settle();
-    t.check('a stream that only borrows the engine\'s app id still lights it',
-        micIcon.visible, true);
-    impostor.force_exit();
     meter.force_exit();
     await settle();
+    await t.setMeterStreams([]);
     t.check('everything stopped: icon off', micIcon.visible, false);
 }
 
