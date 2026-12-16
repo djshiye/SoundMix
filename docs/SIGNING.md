@@ -104,9 +104,9 @@ Not protected:
   who gets into Dino's GitHub account) can release, and Dino's PC will sign it. Branch protection
   on `main` and reviewing what is merged are what guard that.
 - **The crates the programs are built from.** The build downloads Rust crates. Each one is pinned
-  by the checksums in `Cargo.lock` (and `mixer/Cargo.lock`) and the build uses `--locked`, so a
-  crate that differs from the recorded one is refused. A crate that was bad when it was added to
-  `Cargo.lock` is not caught: review changes to the lock files.
+  by the checksums in `Cargo.lock` and the build uses `--locked`, so a crate that differs from
+  the recorded one is refused. A crate that was bad when it was added to `Cargo.lock` is not
+  caught: review changes to the lock file.
 - **Dino's PC.** Whoever controls it can sign anything with the key.
 - **Holding updates back.** Someone who controls the website can stop serving new versions, or keep
   serving the current signed one. They can't serve an unsigned or changed package.

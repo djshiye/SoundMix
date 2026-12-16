@@ -24,9 +24,6 @@ From then on your normal system update brings every new version.
 
 SoundMix is installed for everyone who uses this PC. It switches itself on once, at each person's next login. Whoever switches it off in the Extensions app keeps it off.
 
-> [!NOTE]
-> The first release is being prepared. Until it is published, these commands stop with "not found" and change nothing.
-
 **Fedora**
 
 <!-- install-line: dnf -->
