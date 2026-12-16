@@ -318,6 +318,14 @@ def main():
           says("Nothing is playing"), True)
     screenshot("mixer-empty")
 
+    # An app starts and another ends while the window reads the engine's
+    # first answer: both changes must show.
+    start_engine("--churn")
+    check("changes made while the window connects: the new app has a channel",
+          until(lambda: find("slider", "Lollypop") is not None), True)
+    check("changes made while the window connects: the app that ended has none",
+          find("slider", "Celluloid"), None)
+
     start_engine("--many")
     check("12 apps: more than fit, so the list scrolls",
           until(lambda: 5 < len([1 for role, _ in tree() if role == "slider"]) < 13), True)
