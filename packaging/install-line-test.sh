@@ -227,4 +227,8 @@ case "$kind" in
 esac
 installed || die "soundmix is gone after an update"
 echo
-echo "PASS: the $kind install line works, refuses a wrong key, and leaves updates set up"
+if [ "$live" = 1 ]; then
+    echo "PASS: the README's $kind line installed SoundMix $got from $real_site and left updates set up"
+else
+    echo "PASS: the $kind install line works, refuses a wrong key, and leaves updates set up"
+fi
