@@ -27,7 +27,7 @@ Window {
     width: 860
     height: 560
     minimumWidth: 420
-    minimumHeight: 460
+    minimumHeight: 480
     visible: true
     title: qsTr("SoundMix")
     color: theme.window
@@ -136,6 +136,10 @@ Window {
     readonly property bool wantLevels: connected && visible && visibility !== Window.Minimized
     onWantLevelsChanged: engine.watchLevels(wantLevels)
     Component.onCompleted: {
+        // The remembered size comes from a file anyone can edit. Never open
+        // smaller than the layout can take.
+        width = Math.max(width, minimumWidth);
+        height = Math.max(height, minimumHeight);
         syncApps();
         engine.watchLevels(wantLevels);
     }

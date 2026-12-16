@@ -21,7 +21,7 @@
 # Run it as a normal user of that session, not as root.
 #
 #   tests/integration/run.sh
-#   SOUNDMIX_TEST_SHOTS=dir …   also save screenshots there
+#   SOUNDMIX_TEST_SHOTS=dir …   also save screenshots there (needs ImageMagick)
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -33,6 +33,9 @@ name=io.github.djshiye.SoundMix
 for tool in gnome-shell gjs pactl gdbus xvfb-run xdotool python3; do
     command -v "$tool" > /dev/null 2>&1 || { echo "not ok - this test needs $tool, which is not installed"; exit 2; }
 done
+if [ -n "${SOUNDMIX_TEST_SHOTS:-}" ]; then
+    command -v import > /dev/null 2>&1 || { echo "not ok - SOUNDMIX_TEST_SHOTS needs ImageMagick (import), which is not installed"; exit 2; }
+fi
 [ -x "$mixer" ] || { echo "not ok - no mixer window at $mixer (set SOUNDMIX_IT_MIXER)"; exit 2; }
 pactl info > /dev/null 2>&1 || { echo "not ok - no audio server answers pactl in this session"; exit 2; }
 
