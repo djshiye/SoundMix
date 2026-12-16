@@ -78,7 +78,7 @@ jobs:
       - name: Extension metadata is valid JSON
         run: python3 -m json.tool extension/soundmix@djshiye.github.io/metadata.json >/dev/null
       - name: Shell scripts
-        run: shellcheck tests/shell/run.sh tests/mixer/run.sh
+        run: shellcheck tests/shell/run.sh tests/mixer/run.sh tests/integration/*.sh
 
   popup:
     name: popup (GNOME 51)
