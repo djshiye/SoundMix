@@ -210,6 +210,9 @@ soundmix-sign setup
 4. Sign it, by hand or automatically (below). It publishes the release, then GitHub Pages
    publishes the repositories. After about 2 minutes `sudo dnf upgrade --refresh` (Ubuntu:
    `sudo apt update && sudo apt upgrade`, Arch: `sudo pacman -Syu`) finds it.
+5. Once the site is published, the **Live install lines** workflow runs the README's three
+   install commands exactly as written on a clean Fedora, Ubuntu and Arch, and fails if any of
+   them does not install the new version. Look for its green tick in the Actions tab.
 
 ## Each release: automatic
 
