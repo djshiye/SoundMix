@@ -20,6 +20,10 @@ struct Rig {
     server: FakeServer,
     cmds: mpsc::Sender<Cmd>,
     events: mpsc::Receiver<Event>,
+    /// Every `MeterStreams` list the engine reported, in order. They are
+    /// kept apart from the other events: the meter tests check them here,
+    /// and the other tests read what a mixer shows without stepping over them.
+    meter_lists: Vec<Vec<u32>>,
     engine: JoinHandle<()>,
 }
 
@@ -32,6 +36,7 @@ impl Rig {
             server,
             cmds,
             events,
+            meter_lists: Vec::new(),
             engine: tokio::spawn(engine.run()),
         }
     }
@@ -51,18 +56,46 @@ impl Rig {
         rig
     }
 
+    /// The next event that is not a `MeterStreams` list; those are put aside.
+    async fn recv(&mut self) -> Option<Event> {
+        loop {
+            match self.events.recv().await {
+                Some(Event::MeterStreams(open)) => self.meter_lists.push(open),
+                other => return other,
+            }
+        }
+    }
+
     async fn next(&mut self) -> Event {
-        timeout(PATIENCE, self.events.recv())
+        timeout(PATIENCE, self.recv())
             .await
             .expect("the engine reported nothing in time")
             .expect("the engine stopped")
+    }
+
+    /// Waits until the engine's latest `MeterStreams` list is this one.
+    async fn meter_list_is(&mut self, expected: &[u32]) {
+        let deadline = Instant::now() + PATIENCE;
+        while self.meter_lists.last().map(Vec::as_slice) != Some(expected) {
+            let Ok(received) = tokio::time::timeout_at(deadline, self.events.recv()).await else {
+                panic!(
+                    "the meter list never became {expected:?}; reported so far: {:?}",
+                    self.meter_lists
+                );
+            };
+            match received {
+                Some(Event::MeterStreams(open)) => self.meter_lists.push(open),
+                Some(_) => {}
+                None => panic!("the engine stopped"),
+            }
+        }
     }
 
     /// Skips events until one is picked.
     async fn until<T>(&mut self, what: &str, pick: impl Fn(&Event) -> Option<T>) -> T {
         let mut skipped = Vec::new();
         loop {
-            let Ok(received) = timeout(PATIENCE, self.events.recv()).await else {
+            let Ok(received) = timeout(PATIENCE, self.recv()).await else {
                 panic!("never happened: {what}. Saw instead: {skipped:#?}");
             };
             let event = received.unwrap_or_else(|| panic!("the engine stopped before: {what}"));
@@ -77,7 +110,7 @@ impl Rig {
     async fn collect(&mut self, during: Duration) -> Vec<Event> {
         let mut seen = Vec::new();
         let deadline = Instant::now() + during;
-        while let Ok(Some(event)) = tokio::time::timeout_at(deadline, self.events.recv()).await {
+        while let Ok(Some(event)) = tokio::time::timeout_at(deadline, self.recv()).await {
             seen.push(event);
         }
         seen
@@ -652,6 +685,67 @@ async fn meters_exist_only_for_what_plays_and_only_while_watched() {
     rig.metering(false).await;
     rig.meters_are(&[]).await;
     assert_eq!(rig.server.world().connections, 1);
+}
+
+/// The index the scripted server gives the meter on this stream (or on the
+/// output for `None`): what a desktop would see among its recording streams.
+fn server_index(rig: &Rig, input: Option<u32>, monitor_source: u32) -> u32 {
+    500 + rig.server.meter_on(input, monitor_source).unwrap()
+}
+
+#[tokio::test]
+async fn the_open_meters_are_published_by_their_server_index() {
+    let mut rig = Rig::with_firefox().await;
+    assert!(
+        rig.meter_lists.is_empty(),
+        "nothing to report before anyone watches"
+    );
+
+    rig.metering(true).await;
+    rig.meters_are(&[(None, 100), (Some(3), 100)]).await;
+    let mut both = vec![
+        server_index(&rig, None, 100),
+        server_index(&rig, Some(3), 100),
+    ];
+    both.sort_unstable();
+    rig.meter_list_is(&both).await;
+    assert_eq!(
+        rig.meter_lists.len(),
+        1,
+        "one report for both, not one each"
+    );
+
+    // The server ends Firefox's meter with the stream: the list follows.
+    let output_only = [server_index(&rig, None, 100)];
+    rig.server.remove_stream(3);
+    rig.meter_list_is(&output_only).await;
+
+    // Nobody watches any more: the list is empty again.
+    rig.metering(false).await;
+    rig.meter_list_is(&[]).await;
+
+    // Unchanged state is not reported again.
+    let reports = rig.meter_lists.len();
+    rig.metering(false).await;
+    rig.server.add_stream(stream(8, "mpv", "mpv", 0));
+    rig.until("mpv is listed", |event| {
+        matches!(event, Event::StreamAdded(_)).then_some(())
+    })
+    .await;
+    assert_eq!(rig.meter_lists.len(), reports);
+}
+
+#[tokio::test]
+async fn the_meter_list_empties_when_the_audio_server_goes_away() {
+    let mut rig = Rig::with_firefox().await;
+    rig.metering(true).await;
+    rig.meters_are(&[(None, 100), (Some(3), 100)]).await;
+    rig.server.hang_up();
+    rig.meter_list_is(&[]).await;
+    assert!(
+        rig.meter_lists.len() >= 2,
+        "the open meters were reported first"
+    );
 }
 
 #[tokio::test]

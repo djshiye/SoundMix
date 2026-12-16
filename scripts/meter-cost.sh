@@ -44,6 +44,8 @@ cleanup() {
     rm -rf "$WORK"
 }
 trap cleanup EXIT
+# This script must never stop without saying where.
+trap 'echo "FAIL  meter-cost.sh stopped at line $LINENO"' ERR
 
 python3 - "$WORK/tone.wav" <<'PY'
 import math, struct, sys, wave
@@ -71,7 +73,8 @@ for n in $(seq 1 "$APPS"); do
 done
 streams=0
 for _ in $(seq 1 50); do
-    streams=$(busctl --user call "$NAME" "$OBJ" "$IFACE" GetStreams | grep -o 'SoundMix Cost Test [0-9]*' | sort -u | wc -l)
+    # No match yet is an answer (zero), not a reason to stop.
+    streams=$(busctl --user call "$NAME" "$OBJ" "$IFACE" GetStreams | { grep -o 'SoundMix Cost Test [0-9]*' || true; } | sort -u | wc -l)
     [ "$streams" -ge "$APPS" ] && break
     sleep 0.2
 done

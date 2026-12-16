@@ -59,11 +59,15 @@ fn engine_gone() -> Error {
 }
 
 type Watchers = Arc<Mutex<HashSet<String>>>;
+/// The engine's latest `MeterStreams` list. Kept on this side so that reading
+/// the property never has to wait for the engine.
+type MeterStreams = Arc<Mutex<Vec<u32>>>;
 
 #[derive(Debug)]
 pub struct Mixer {
     cmds: mpsc::Sender<Cmd>,
     watchers: Watchers,
+    meter_streams: MeterStreams,
 }
 
 impl Mixer {
@@ -72,6 +76,7 @@ impl Mixer {
         Self {
             cmds,
             watchers: Watchers::default(),
+            meter_streams: MeterStreams::default(),
         }
     }
 
@@ -273,6 +278,17 @@ impl Mixer {
     #[zbus(signal)]
     async fn outputs_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
+    /// The audio server's own indexes of the meter streams the engine has
+    /// open right now (the index `pactl list source-outputs` shows), sorted.
+    /// Empty while nobody watches the levels. Meters listen to what apps
+    /// play, never to a microphone; a desktop can use this list to tell them
+    /// from real recordings exactly. Changes are announced with the standard
+    /// `PropertiesChanged` signal, which carries the new list.
+    #[zbus(property)]
+    fn meter_streams(&self) -> Vec<u32> {
+        lock(&self.meter_streams).clone()
+    }
+
     /// `(id, peak 0.0..=1.0)` pairs, at most 30 times a second and only
     /// while a client is watching. Id 0 is the default output.
     #[zbus(signal)]
@@ -327,6 +343,10 @@ pub async fn pump_events(
     mut events: mpsc::Receiver<Event>,
 ) -> zbus::Result<()> {
     let emitter = SignalEmitter::new(&connection, OBJECT_PATH)?;
+    let mixer = connection
+        .object_server()
+        .interface::<_, Mixer>(OBJECT_PATH)
+        .await?;
     while let Some(event) = events.recv().await {
         let sent = match event {
             Event::StreamAdded(stream) => Mixer::stream_added(&emitter, stream_dict(&stream)).await,
@@ -339,6 +359,11 @@ pub async fn pump_events(
             }
             Event::OutputsChanged => Mixer::outputs_changed(&emitter).await,
             Event::Levels(peaks) => Mixer::levels(&emitter, peaks).await,
+            Event::MeterStreams(open) => {
+                let mixer = mixer.get().await;
+                *lock(&mixer.meter_streams) = open;
+                mixer.meter_streams_changed(&emitter).await
+            }
         };
         sent?;
     }

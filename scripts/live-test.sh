@@ -37,7 +37,7 @@ daemon_log() { # what the engine logged during this test
 }
 cleanup() {
     [ -n "${KEEP_LOG:-}" ] && daemon_log >"$KEEP_LOG"
-    for pid in "${TONE:-}" "${DAEMON:-}" "${MONITOR:-}"; do
+    for pid in "${TONE:-}" "${DAEMON:-}" "${MONITOR:-}" "${WATCHER:-}"; do
         if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
     done
     rm -rf "$WORK"
@@ -64,7 +64,8 @@ if [ -n "$INSTALLED" ]; then
 else
     SOUNDMIX_LOG=${SOUNDMIX_LOG:-info} "$BIN" 2>"$WORK/daemon.log" & DAEMON=$!
 fi
-dbus-monitor --session "type='signal',interface='$IFACE'" >"$WORK/signals.log" 2>&1 & MONITOR=$!
+dbus-monitor --session "type='signal',interface='$IFACE'" \
+    "type='signal',interface='org.freedesktop.DBus.Properties',path='$OBJ'" >"$WORK/signals.log" 2>&1 & MONITOR=$!
 sleep 1
 paplay --client-name="SoundMix Test" --stream-name="Test tone" "$WORK/tone.wav" & TONE=$!
 sleep 1.5
@@ -134,6 +135,20 @@ check "then 20 to 30 levels a second, never more" 'steady=(2[0-9]\.[0-9]|30\.0)/
 check "the stream has a non-zero peak" "id=$id peak=0\.[0-9]*[1-9]" "$levels"
 sleep 0.3
 check "meters stop when the watcher stops" '^0$' "$(pactl list short source-outputs | wc -l)"
+# The engine says which of the server's recording streams are its meters, by the
+# server's own numbers. Compared here with what the server itself lists.
+meter_streams() { busctl --user get-property "$NAME" "$OBJ" "$IFACE" MeterStreams 2>&1 | cut -d' ' -f3- | tr ' ' '\n' | sort -n | xargs; }
+check "MeterStreams is empty while nobody watches" '^$' "$(meter_streams)"
+gjs -m "$HERE/watch-levels.js" 3 >/dev/null & WATCHER=$!
+sleep 1.5
+ours=$(meter_streams)
+theirs=$(pactl list short source-outputs | cut -f1 | sort -n | xargs)
+wait "$WATCHER" || true
+sleep 0.3
+check "MeterStreams names the server's meter streams exactly" "^$theirs\$" "$ours"
+check "and there are two of them: the app and the output" '^[0-9]+ [0-9]+$' "$ours"
+check "MeterStreams is empty again afterwards" '^$' "$(meter_streams)"
+check "the change was announced" '[1-9]' "$(grep -c 'string "MeterStreams"' "$WORK/signals.log" || true)"
 gjs -m "$HERE/watch-levels.js" 1 leave-rudely >/dev/null || true; sleep 0.4
 check "meters stop when the watcher vanishes" '^0$' "$(pactl list short source-outputs | wc -l)"
 

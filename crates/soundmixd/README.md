@@ -106,11 +106,13 @@ goes over 0.5 % or metering over 5 % of a core.
 
 - **GNOME's microphone icon.** Level meters are listening streams on what
   apps play, and GNOME counts every listening stream as a recording. The
-  extension (`micIndicator.js`) keeps the icon honest by recognising the
-  engine's meter streams (app id `io.github.djshiye.SoundMix`, stream name
-  `Peak detect`; both are part of the contract and must stay as they are).
-  With the extension switched off and only the mixer window open, the icon
-  does show while the window is open.
+  engine therefore says exactly which of the audio server's recording
+  streams are its meters: the `MeterStreams` property lists them by the
+  server's own index and announces every change. The extension uses that to
+  keep the icon honest. The meters also carry a fixed app id
+  (`io.github.djshiye.SoundMix`) and stream name (`Peak detect`), which are
+  part of the contract. With the extension switched off and only the mixer
+  window open, the icon does show while the window is open.
 - **First meter value on PulseAudio.** On PipeWire the first level arrives
   within about 0.25 s. PulseAudio itself can take up to about 2 s to start a
   meter stream. After that both deliver 20 to 30 levels a second.

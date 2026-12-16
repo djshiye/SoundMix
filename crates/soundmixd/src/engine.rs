@@ -126,6 +126,10 @@ pub enum Event {
     /// The list of outputs, or a property of one of them, changed.
     OutputsChanged,
     Levels(Vec<(u32, f64)>),
+    /// The meter streams the engine has open on the audio server changed.
+    /// Each entry is the server's own index of one of them (what `pactl list
+    /// source-outputs` shows), sorted. Empty while nothing is metered.
+    MeterStreams(Vec<u32>),
 }
 
 #[derive(Debug)]
@@ -148,6 +152,8 @@ struct Sink {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Meter {
     channel: u32,
+    /// The audio server's index of this stream among its recording streams.
+    server_index: u32,
     /// The sink whose monitor feeds this meter; a move means a new meter.
     sink_index: u32,
 }
@@ -193,6 +199,8 @@ pub struct Engine {
     metering: bool,
     /// Keyed by level id (stream id, or 0 for the output).
     meters: HashMap<u32, Meter>,
+    /// What the last `MeterStreams` event said, so only changes are reported.
+    published_meters: Vec<u32>,
     last_levels: HashMap<u32, f64>,
     levels_due: Option<Instant>,
     last_levels_at: Instant,
@@ -229,6 +237,7 @@ impl Engine {
             last_outputs: Vec::new(),
             metering: false,
             meters: HashMap::new(),
+            published_meters: Vec::new(),
             last_levels: HashMap::new(),
             levels_due: None,
             last_levels_at: Instant::now(),
@@ -403,6 +412,7 @@ impl Engine {
         self.streams.clear();
         self.sinks.clear();
         self.meters.clear();
+        self.publish_meters().await;
         self.last_levels.clear();
         self.levels_due = None;
         self.default_sink = None;
@@ -599,6 +609,7 @@ impl Engine {
                     self.let_level_fall(id);
                 }
                 conn.forget_peaks(channel);
+                self.publish_meters().await;
                 Ok(())
             }
             Incoming::Event(event) => {
@@ -884,6 +895,7 @@ impl Engine {
                         id,
                         Meter {
                             channel: created.channel,
+                            server_index: created.stream_index,
                             sink_index,
                         },
                     );
@@ -894,7 +906,22 @@ impl Engine {
                 Err(fatal) => return Err(fatal),
             }
         }
+        self.publish_meters().await;
         Ok(())
+    }
+
+    /// Tells clients which of the audio server's recording streams are the
+    /// engine's own meters, whenever that set changes. A desktop shows a
+    /// "microphone in use" sign for recording streams; with this list it can
+    /// tell these (which listen to what apps play, never to a microphone)
+    /// from real recordings by exact identity instead of by name.
+    async fn publish_meters(&mut self) {
+        let mut open: Vec<u32> = self.meters.values().map(|m| m.server_index).collect();
+        open.sort_unstable();
+        if open != self.published_meters {
+            self.published_meters.clone_from(&open);
+            self.emit(Event::MeterStreams(open)).await;
+        }
     }
 
     /// A meter that closes while it shows a level must not freeze there:

@@ -135,5 +135,14 @@
     <property name="Backend" type="s" access="read">
       <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/>
     </property>
+    <!--
+     The audio server's own indexes of the meter streams the engine has
+     open right now (the index `pactl list source-outputs` shows), sorted.
+     Empty while nobody watches the levels. Meters listen to what apps
+     play, never to a microphone; a desktop can use this list to tell them
+     from real recordings exactly. Changes are announced with the standard
+     `PropertiesChanged` signal, which carries the new list.
+     -->
+    <property name="MeterStreams" type="au" access="read"/>
   </interface>
 </node>
