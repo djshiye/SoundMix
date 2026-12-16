@@ -1,0 +1,16 @@
+{
+  "name": "soundmix-dev",
+  "description": "Development tools for the SoundMix JavaScript code. Nothing here is shipped.",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "scripts": {
+    "lint": "eslint extension tools tests"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@stylistic/eslint-plugin": "6.1.0",
+    "eslint": "10.17.0",
+    "globals": "17.15.0"
+  }
+}

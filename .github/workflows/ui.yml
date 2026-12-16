@@ -1,0 +1,192 @@
+# Checks the top-bar popup and the mixer window on every pull request that
+# touches them, and on main.
+#
+#   lint    the extension's JavaScript against the GNOME Shell code style, the
+#           settings schema, and the test scripts
+#   popup   the real extension inside a real, headless GNOME Shell, driven with a
+#           virtual mouse and keyboard, on GNOME 51 (the one version the
+#           extension supports)
+#   mixer   the Qt mixer window: formatting, lints (warnings are errors) and unit
+#           tests of its Rust code, then the built window itself, driven with a
+#           real mouse and keyboard and read the way a screen reader reads it
+#
+# Kept cheap on purpose: short jobs, a build cache, a newer push cancels the run
+# before it, and nothing runs for changes that cannot affect the UI. The audio
+# engine has its own workflow (ci.yml).
+name: UI
+
+on:
+  pull_request:
+    paths:
+      - "extension/**"
+      - "mixer/**"
+      - "tests/**"
+      - "tools/**"
+      - "data/dbus/**"
+      - "package.json"
+      - "package-lock.json"
+      - "eslint.config.js"
+      - "rust-toolchain.toml"
+      - ".github/workflows/ui.yml"
+  push:
+    branches: [main]
+    paths:
+      - "extension/**"
+      - "mixer/**"
+      - "tests/**"
+      - "tools/**"
+      - "data/dbus/**"
+      - "package.json"
+      - "package-lock.json"
+      - "eslint.config.js"
+      - "rust-toolchain.toml"
+      - ".github/workflows/ui.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the linter
+        # Exactly the versions in package-lock.json, checked against its hashes;
+        # no package gets to run an install script.
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: JavaScript (GNOME Shell code style)
+        run: npx eslint extension tools tests eslint.config.js
+      - name: Settings schema
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libglib2.0-bin >/dev/null
+          glib-compile-schemas --strict --dry-run extension/soundmix@djshiye.github.io/schemas
+      - name: Extension metadata is valid JSON
+        run: python3 -m json.tool extension/soundmix@djshiye.github.io/metadata.json >/dev/null
+      - name: Shell scripts
+        run: shellcheck tests/shell/run.sh tests/mixer/run.sh tests/integration/*.sh
+
+  popup:
+    name: popup (GNOME 51)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    container:
+      # Ubuntu 26.10 ships GNOME Shell 51, the one version SoundMix supports.
+      image: ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd  # pinned; bump on purpose
+    steps:
+      - name: GNOME Shell and a sound server
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            gnome-shell gnome-shell-common gjs gir1.2-adw-1 gir1.2-gtk-4.0 \
+            dbus dbus-user-session libglib2.0-bin pulseaudio pulseaudio-utils \
+            fonts-cantarell adwaita-icon-theme ca-certificates >/dev/null
+          gnome-shell --version
+      - name: This container has no login service
+        # The shell asks systemd-logind about the session whenever this folder
+        # exists. The package install leaves it behind, empty, without the service.
+        run: rmdir /run/systemd/seats
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tested on the GNOME version the extension claims
+        run: |
+          gnome-shell --version | grep -q "GNOME Shell 51\."
+          grep -q '"shell-version": \["51"\]' extension/soundmix@djshiye.github.io/metadata.json
+      - name: Unit tests
+        run: gjs -m tests/unit/grouping.test.js
+      - name: Popup, driven in a headless GNOME Shell
+        run: SOUNDMIX_TEST_SHOTS="$RUNNER_TEMP/shots" tests/shell/run.sh
+      - name: Keep the screenshots when a check failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: popup-gnome-51
+          path: ${{ runner.temp }}/shots
+          retention-days: 7
+          if-no-files-found: ignore
+
+  mixer:
+    name: mixer (Qt 6.10)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    container:
+      # Ubuntu 26.04 ships Qt 6.10. The window needs Qt 6.5 or newer.
+      image: ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd  # pinned; bump on purpose
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Qt, a compiler and the test tools
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            ca-certificates g++ pkg-config rustup \
+            qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools \
+            qml6-module-qtquick qml6-module-qtquick-window qml6-module-qtquick-layouts \
+            qml6-module-qtcore qml6-module-qtqml-workerscript qt6-svg-plugins \
+            xvfb xauth xdotool imagemagick dbus dbus-daemon gjs gir1.2-glib-2.0 libglib2.0-bin \
+            python3-gi gir1.2-atspi-2.0 at-spi2-core fonts-cantarell adwaita-icon-theme >/dev/null
+          qmake6 --version | tail -n 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            mixer/target
+          key: ui-mixer-${{ hashFiles('mixer/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: ui-mixer-
+      - name: Toolchain
+        # rust-toolchain.toml pins the compiler; rustup fetches it on first use
+        # and checks it against the hashes in Rust's signed release manifest.
+        working-directory: mixer
+        run: rustc --version && cargo --version && cargo clippy --version && cargo fmt --version
+      - name: Formatting
+        working-directory: mixer
+        run: cargo fmt --check
+      - name: Lints (warnings are errors)
+        working-directory: mixer
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Unit tests
+        working-directory: mixer
+        run: cargo test --locked
+      - name: Builds with the oldest Rust it promises (Cargo.toml rust-version)
+        working-directory: mixer
+        run: |
+          msrv="$(awk -F'"' '/^rust-version/ { print $2; exit }' Cargo.toml)"
+          rustup toolchain install "$msrv.0" --profile minimal --no-self-update
+          CARGO_TARGET_DIR=target/msrv cargo "+$msrv.0" check --locked
+      - name: Build the window
+        working-directory: mixer
+        run: cargo build --locked
+      - name: The window, driven with a mouse and a keyboard
+        run: SOUNDMIX_TEST_SHOTS="$RUNNER_TEMP/shots" tests/mixer/run.sh mixer/target/debug/soundmix-mixer
+      - name: Keep the screenshots when a check failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: mixer-window
+          path: ${{ runner.temp }}/shots
+          retention-days: 7
+          if-no-files-found: ignore
