@@ -21,7 +21,7 @@ No more digging through Settings.
 - **One click from the top bar.** Every app that is playing, each with its own slider and mute button.
 - **One row per app.** A browser with five noisy tabs is still one row. Its slider sets all of them.
 - **Live level meters**, so you can see which app is the loud one.
-- **Fast without a mouse.** `Super` + `Shift` + `V` opens the popup (you can change the shortcut). `↑` `↓` pick an app, `←` `→` change its volume, `M` or `Space` mutes it. The popup reminds you of the keys as soon as you use one.
+- **Fast without a mouse.** `Super` + `Shift` + `A` opens the popup (you can change the shortcut). `↑` `↓` pick an app, `←` `→` change its volume, `M` or `Space` mutes it. The popup reminds you of the keys as soon as you use one.
 - **Scroll anywhere.** Scroll on a row to nudge that app. Scroll on the top-bar icon to change the output volume. Middle-click the icon to mute everything.
 - **Follows your system.** Light, dark, high contrast and right-to-left languages come from your GNOME settings.
 - **Works with a screen reader.** Every slider and button has a name, and says its volume and whether it is muted.

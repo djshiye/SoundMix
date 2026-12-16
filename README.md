@@ -62,7 +62,7 @@ Packages are built by GitHub Actions and signed on the maintainer's own PC. The 
 
 - **One click from the top bar.** Every app that is playing, each with its own slider and mute button.
 - **Live level meters**, so you can see which app is the loud one.
-- **Fast without a mouse.** `Super` + `Shift` + `V` opens the popup. `↑` `↓` pick an app, `←` `→` change its volume, `M` mutes it.
+- **Fast without a mouse.** `Super` + `Shift` + `A` opens the popup. `↑` `↓` pick an app, `←` `→` change its volume, `M` mutes it.
 - **Scroll anywhere.** Scroll on a row to nudge that app. Scroll on the top-bar icon to change the output volume. Middle-click the icon to mute everything.
 - **Follows your system.** Light, dark and high-contrast come from your GNOME theme.
 - **A full mixer window** when you want more room: a small mixing desk with one fader per app.
