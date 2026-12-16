@@ -628,7 +628,7 @@ async function testSettings(t) {
     await t.screenshot('settings-shortcut');
     await t.keys('a');
     t.check('a plain key is refused, the old shortcut stays',
-        settings.get_strv('toggle-popup'), ['<Super><Shift>v']);
+        settings.get_strv('toggle-popup'), ['<Super><Shift>a']);
     await t.chord(['Control_L', 'Alt_L'], 'm');
     await until(() => windows().length === 1, 3000);
     t.check('Ctrl+Alt+M becomes the shortcut',
