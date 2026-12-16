@@ -657,6 +657,109 @@ async function takeShots(t) {
     await t.closePopup();
 }
 
+// -- against the real engine --------------------------------------------------
+//
+// tests/integration/run.sh runs this one on its own. Nothing here is a
+// stand-in: the engine is the real one on the session bus, three apps are
+// really playing, and every result is read back from the audio server with
+// pactl. Expected at the start: "SoundMix IT One" at 100%, "SoundMix IT Two"
+// at 50% and muted, "SoundMix IT Three" at 80%.
+
+function commandOutput(argv) {
+    return new Promise((resolve, reject) => {
+        const process = Gio.Subprocess.new(argv,
+            Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
+        process.communicate_utf8_async(null, null, (_process, result) => {
+            try {
+                resolve(process.communicate_utf8_finish(result)[1]);
+            } catch (e) {
+                reject(e);
+            }
+        });
+    });
+}
+
+/** What the audio server itself says about an app's stream: [percent, muted]. */
+async function serverSays(appName) {
+    const inputs = JSON.parse(await commandOutput(['pactl', '--format=json', 'list', 'sink-inputs']));
+    const input = inputs.find(candidate => candidate.properties?.['application.name'] === appName);
+    if (!input)
+        return null;
+    const [channel] = Object.values(input.volume);
+    return [parseInt(channel.value_percent), input.mute];
+}
+
+async function serverSettles(appName, test, timeoutMs = 3000) {
+    let last = null;
+    for (let waited = 0; waited < timeoutMs; waited += 200) {
+        last = await serverSays(appName);
+        if (last && test(last))
+            break;
+        await sleep(200);
+    }
+    return last;
+}
+
+async function testIntegration(t) {
+    const ONE = 'SoundMix IT One', TWO = 'SoundMix IT Two', THREE = 'SoundMix IT Three';
+    const micIcon = Main.panel.statusArea.quickSettings._volumeInput;
+
+    t.check('the extension finds the real engine',
+        await until(() => t.mixer.engineState === 'connected', 15000));
+    t.check('the audio server has the three test apps',
+        [await serverSays(ONE), await serverSays(TWO), await serverSays(THREE)],
+        [[100, false], [50, true], [80, false]]);
+
+    await t.openPopup();
+    await until(() => t.indicator._rows.size >= 3, 5000);
+    t.check('the popup shows one row for each of them',
+        [...t.indicator._rows.values()].map(row => row._name)
+            .filter(name => name.startsWith('SoundMix IT')).sort(),
+        [ONE, THREE, TWO]);
+    t.check('with the volumes and mutes the audio server has',
+        [t.shown(ONE), t.shown(TWO), t.shown(THREE)], [[100, false], [50, true], [80, false]]);
+
+    t.check('level meters move for a playing app',
+        await until(() => t.row(ONE)._meter.visible && t.row(ONE)._meterFill.scale_x > 0.01, 6000));
+    t.check('the engine lists the meters it opened',
+        await until(() => t.mixer.meterStreams.length >= 1, 3000));
+    await sleep(600);
+    t.check('and GNOME\'s microphone icon stays off while they run', micIcon.visible, false);
+    await t.screenshot('integration-popup');
+
+    await t.moveTo(t.row(ONE)._slider, 0.25);
+    await t.click();
+    const one = await serverSettles(ONE, ([volume]) => volume < 90);
+    t.check(`a click on the slider reaches the audio server (${one?.[0]}%)`,
+        !!one && one[0] >= 21 && one[0] <= 29);
+    t.check('and the row shows what the server has',
+        await until(() => t.shown(ONE)[0] === one?.[0], 2000));
+
+    await t.moveTo(t.row(THREE)._muteButton);
+    await t.click();
+    t.check('a click on mute reaches the audio server',
+        await serverSettles(THREE, ([, muted]) => muted), [80, true]);
+    await t.click();
+    t.check('and so does unmute',
+        await serverSettles(THREE, ([, muted]) => !muted), [80, false]);
+
+    await t.moveTo(t.row(TWO), 0.3);
+    await t.wheel('UP', 3);
+    t.check('three wheel notches on a row are +6% on the audio server',
+        await serverSettles(TWO, ([volume]) => volume === 56), [56, true]);
+
+    // Something outside SoundMix changes a volume: the popup must follow.
+    const inputs = JSON.parse(await commandOutput(['pactl', '--format=json', 'list', 'sink-inputs']));
+    const three = inputs.find(input => input.properties?.['application.name'] === THREE);
+    await commandOutput(['pactl', 'set-sink-input-volume', `${three.index}`, '65%']);
+    t.check('a change made elsewhere shows up in the open popup',
+        await until(() => t.shown(THREE)[0] === 65, 3000));
+
+    await t.closePopup();
+    t.check('closing the popup closes the engine\'s meters',
+        await until(() => t.mixer.meterStreams.length === 0, 4000));
+}
+
 const SUITES = [testPointer, testKeyboard, testTopBarIcon, testEngineStates, testLongList,
     testAccessibility, testWithoutEngine, testMicrophoneIcon, testSettings, testLifecycle];
 
@@ -698,8 +801,11 @@ export default class SoundMixTestDriver extends Extension {
             await t.warmUp();
 
             const only = GLib.getenv('SOUNDMIX_TEST_ONLY');
-            const suites = only === 'shots' ? [takeShots]
-                : SUITES.filter(suite => !only || suite.name === only);
+            let suites = SUITES.filter(suite => !only || suite.name === only);
+            if (only === 'shots')
+                suites = [takeShots];
+            else if (only === 'testIntegration')
+                suites = [testIntegration];
             for (const suite of suites) {
                 try {
                     await suite(t);

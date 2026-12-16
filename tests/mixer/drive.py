@@ -8,6 +8,7 @@ and types with xdotool, and asks the stand-in engine what arrived. One line
 is printed per check.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -59,6 +60,13 @@ processes = {}
 def start(name, *command):
     stop(name)
     processes[name] = subprocess.Popen(command, stdout=subprocess.DEVNULL)
+
+
+def start_mixer():
+    # The window's own output goes to a file the test reads back at the end.
+    stop("mixer")
+    with open(os.environ["SOUNDMIX_MIXER_LOG"], "w", encoding="utf-8") as log:
+        processes["mixer"] = subprocess.Popen([BINARY], stdout=log, stderr=subprocess.STDOUT)
 
 
 def stop(name):
@@ -199,7 +207,7 @@ def main():
     until(lambda: Atspi.get_desktop(0).get_child_count() >= 0, 30)
     start("portal", "gjs", "-m", os.path.join(REPO, "tests", "mixer", "mock-portal.js"), "Adwaita")
     start_engine()
-    start("mixer", BINARY)
+    start_mixer()
 
     opened = until(lambda: window() is not None and find("slider", "Web") is not None, 45)
     check("the window opens", opened, True)
@@ -335,9 +343,96 @@ def main():
     return 1 if failed else 0
 
 
+# -- against the real engine ------------------------------------------------------
+#
+# tests/integration/run.sh sets SOUNDMIX_TEST_SESSION=existing. Nothing is a
+# stand-in then: the engine is the real one on the session bus, three apps
+# ("SoundMix IT One", "Two", "Three") are really playing, and every result is
+# read back from the audio server with pactl.
+
+def server_says(app_name):
+    """(percent, muted) of an app's stream, as the audio server has it."""
+    listing = subprocess.run(["pactl", "--format=json", "list", "sink-inputs"],
+                             check=True, capture_output=True, text=True).stdout
+    for sink_input in json.loads(listing):
+        if sink_input.get("properties", {}).get("application.name") == app_name:
+            channel = next(iter(sink_input["volume"].values()))
+            return int(channel["value_percent"].rstrip("%")), sink_input["mute"]
+    return None
+
+
+def slider_name(app_name):
+    return f"{app_name}, muted" if server_says(app_name)[1] else app_name
+
+
+def integration():
+    one, two, three = "SoundMix IT One", "SoundMix IT Two", "SoundMix IT Three"
+    until(lambda: Atspi.get_desktop(0).get_child_count() >= 0, 30)
+    start_mixer()
+
+    opened = until(lambda: window() is not None and
+                   all(find("slider", slider_name(app)) is not None for app in (one, two, three)), 45)
+    check("the window opens and shows the three test apps", opened, True)
+    if not opened:
+        print(f"# on screen: {tree()!r}" if window() else "# no window", flush=True)
+        for line in mixer_log().splitlines():
+            print(f"# {line}", flush=True)
+        print(f"# {count} checks, {failed} failed", flush=True)
+        return 1
+    time.sleep(0.5)
+    screenshot("integration-mixer")
+
+    check("one channel per app, in alphabetical order, next to the output",
+          [name.removesuffix(", muted") for role, name in tree() if role == "slider"],
+          ["Output", one, three, two])
+    check("faders show the volumes the audio server has",
+          [value("slider", slider_name(app)) for app in (one, two, three)],
+          [server_says(app)[0] for app in (one, two, three)])
+
+    click_in(find("slider", slider_name(three)), 0.5, 0.5)
+    until(lambda: 30 <= server_says(three)[0] <= 70 and
+          value("slider", slider_name(three)) == server_says(three)[0], 3)
+    volume = server_says(three)[0]
+    check(f"a click on a fader reaches the audio server ({volume}%)", 30 <= volume <= 70, True)
+    check("and the fader shows what the server has", value("slider", slider_name(three)), volume)
+
+    was_muted = server_says(two)[1]
+    click_in(find("button", f"{'Unmute' if was_muted else 'Mute'} {two}"))
+    until(lambda: server_says(two)[1] != was_muted, 3)
+    check("a click on the mute button reaches the audio server", server_says(two)[1], not was_muted)
+    check("and the channel reads that way to a screen reader",
+          until(lambda: find("slider", slider_name(two)) is not None, 3), True)
+
+    click_in(find("slider", slider_name(one)), 0.5, 0.2)
+    keys("Home")
+    until(lambda: server_says(one)[0] == 100, 3)
+    check("keyboard: Home sets 100% on the audio server", server_says(one)[0], 100)
+    keys("Down", "Down")
+    until(lambda: server_says(one)[0] == 90, 3)
+    check("keyboard: Down twice is -10% on the audio server", server_says(one)[0], 90)
+
+    # Something outside SoundMix changes a volume: the window must follow.
+    listing = json.loads(subprocess.run(["pactl", "--format=json", "list", "sink-inputs"],
+                                        check=True, capture_output=True, text=True).stdout)
+    index = next(i["index"] for i in listing
+                 if i.get("properties", {}).get("application.name") == three)
+    subprocess.run(["pactl", "set-sink-input-volume", str(index), "35%"], check=True)
+    check("a change made elsewhere shows up in the window",
+          until(lambda: value("slider", slider_name(three)) == 35, 4), True)
+
+    complaints = [line for line in mixer_log().splitlines()
+                  if "qml" in line.lower() or "warning" in line.lower() or "error" in line.lower()]
+    check("the window logged no QML warnings or errors", complaints, [])
+
+    for name in list(processes):
+        stop(name)
+    print(f"# {count} checks, {failed} failed", flush=True)
+    return 1 if failed else 0
+
+
 if __name__ == "__main__":
     try:
-        code = main()
+        code = integration() if os.environ.get("SOUNDMIX_TEST_SESSION") == "existing" else main()
     except Exception as error:  # a crashed test is a failed test, with a reason
         print(f"not ok - the test driver stopped: {error!r}", flush=True)
         code = 1
