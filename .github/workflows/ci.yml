@@ -26,6 +26,8 @@ on:
       - "Cargo.lock"
       - "deny.toml"
       - "rust-toolchain.toml"
+      - "packaging/soundmix-sign"
+      - "packaging/sign-test.sh"
       - ".github/workflows/ci.yml"
   push:
     branches: [main]
@@ -37,6 +39,8 @@ on:
       - "Cargo.lock"
       - "deny.toml"
       - "rust-toolchain.toml"
+      - "packaging/soundmix-sign"
+      - "packaging/sign-test.sh"
       - ".github/workflows/ci.yml"
   workflow_dispatch:
 
@@ -95,6 +99,8 @@ jobs:
           msrv="$(awk -F'"' '/^rust-version/ { print $2; exit }' Cargo.toml)"
           rustup toolchain install "$msrv.0" --profile minimal --no-self-update
           cargo "+$msrv.0" check --locked
+      - name: The release signer finds a tag's commit (40 or 64 characters)
+        run: bash packaging/sign-test.sh
       - name: The D-Bus contract file matches the code
         # The test above compares them; this catches a contract regenerated but not committed.
         run: git diff --exit-code -- data/dbus
