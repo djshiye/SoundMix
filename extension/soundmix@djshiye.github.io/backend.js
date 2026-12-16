@@ -41,6 +41,8 @@ const WRITE_INTERVAL_MS = 30;
 const HOLD_MS = 300;
 const OUTPUT_ID = 0;
 const OUTPUT_HOLD = Symbol('output');
+// The engine opens one meter per stream it shows; this is far more than it lists.
+const MAX_METER_STREAMS = 512;
 
 /**
  * @typedef {import('./grouping.js').StreamInfo} StreamInfo
@@ -265,7 +267,8 @@ function callAsync(proxy, method, parameters, cancellable) {
     });
 }
 
-// Signals: changed · output-changed · levels(pairs) · state-changed
+// Signals: changed · output-changed · levels(pairs) · state-changed ·
+// meter-streams-changed
 class EngineSource extends Signals.EventEmitter {
     constructor() {
         super();
@@ -274,8 +277,10 @@ class EngineSource extends Signals.EventEmitter {
         this._output = null;
         this._proxy = null;
         this._signalId = 0;
+        this._propertiesId = 0;
         this._cancellable = null;
         this._wantLevels = false;
+        this._levelsSince = 0;
         this._writes = new Map(); // what → [method, GLib.Variant]
         this._writeId = 0;
         this._holds = new Map(); // app key or OUTPUT_HOLD → volume
@@ -325,10 +330,29 @@ class EngineSource extends Signals.EventEmitter {
         this._call('SetOutputMute', new GLib.Variant('(b)', [muted]));
     }
 
+    /**
+     * The audio server's own numbers of the recording streams the engine has
+     * open for its level meters (the engine's MeterStreams property).
+     *
+     * @returns {number[]}
+     */
+    get meterStreams() {
+        const value = this._proxy?.get_cached_property('MeterStreams');
+        if (value?.get_type_string() !== 'au')
+            return [];
+        return value.deepUnpack().slice(0, MAX_METER_STREAMS);
+    }
+
+    /** When this client last asked for levels (monotonic ms), 0 if it is not asking. */
+    get levelsWatchedSince() {
+        return this._wantLevels ? this._levelsSince : 0;
+    }
+
     watchLevels(enable) {
         if (this._wantLevels === enable)
             return;
         this._wantLevels = enable;
+        this._levelsSince = GLib.get_monotonic_time() / 1000;
         // Optional in the API: an engine without meters just returns an error.
         this._call('WatchLevels', new GLib.Variant('(b)', [enable]), true);
     }
@@ -419,6 +443,10 @@ class EngineSource extends Signals.EventEmitter {
         this._proxy = proxy;
         this._signalId = proxy.connect('g-signal',
             (_p, _sender, name, params) => this._onSignal(name, params));
+        this._propertiesId = proxy.connect('g-properties-changed', (_p, changed) => {
+            if (changed.lookup_value('MeterStreams', null))
+                this.emit('meter-streams-changed');
+        });
         if (this._wantLevels)
             this._call('WatchLevels', new GLib.Variant('(b)', [true]), true);
         this._setState(EngineState.CONNECTED);
@@ -453,7 +481,10 @@ class EngineSource extends Signals.EventEmitter {
         this._holds.clear();
         if (this._proxy && this._signalId)
             this._proxy.disconnect(this._signalId);
+        if (this._proxy && this._propertiesId)
+            this._proxy.disconnect(this._propertiesId);
         this._signalId = 0;
+        this._propertiesId = 0;
         this._proxy = null;
         this._streams.clear();
         this._output = null;
@@ -502,7 +533,7 @@ class EngineSource extends Signals.EventEmitter {
  * The one object the UI talks to.
  *
  * Signals: apps-changed · output-changed · engine-state-changed ·
- *          levels(Map app key→peak, output peak or null)
+ *          levels(Map app key→peak, output peak or null) · meter-streams-changed
  */
 export class Mixer extends Signals.EventEmitter {
     constructor() {
@@ -521,10 +552,12 @@ export class Mixer extends Signals.EventEmitter {
             source.connect('output-changed', () => this.emit('output-changed'));
         }
         this._engine.connect('levels', (_s, pairs) => this._onLevels(pairs));
+        this._engine.connect('meter-streams-changed', () => this.emit('meter-streams-changed'));
         this._engine.connect('state-changed', () => {
             this._active = this._engine.state === EngineState.CONNECTED ? this._engine : this._gvc;
             this._levels.clear();
             this.emit('engine-state-changed');
+            this.emit('meter-streams-changed');
             this._appsChanged();
             this.emit('output-changed');
         });
@@ -578,6 +611,15 @@ export class Mixer extends Signals.EventEmitter {
 
     watchLevels(enable) {
         this._engine.watchLevels(enable);
+    }
+
+    /** @returns {number[]} the engine's own meter streams, see EngineSource */
+    get meterStreams() {
+        return this._engine.meterStreams;
+    }
+
+    get levelsWatchedSince() {
+        return this._engine.levelsWatchedSince;
     }
 
     /** Asks the session bus to start the engine again (after a crash). */

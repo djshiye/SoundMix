@@ -92,7 +92,7 @@ jobs:
       contents: read
     container:
       # Ubuntu 26.10 ships GNOME Shell 51, the one version SoundMix supports.
-      image: ubuntu:26.10
+      image: ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd  # pinned; bump on purpose
     steps:
       - name: GNOME Shell and a sound server
         run: |
@@ -134,7 +134,7 @@ jobs:
       contents: read
     container:
       # Ubuntu 26.04 ships Qt 6.10. The window needs Qt 6.5 or newer.
-      image: ubuntu:26.04
+      image: ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd  # pinned; bump on purpose
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"

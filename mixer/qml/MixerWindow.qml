@@ -198,6 +198,9 @@ Window {
                 id: outputStrip
                 visible: window.output !== null
                 Layout.fillHeight: true
+                // Same height as the app channels, which make room for the
+                // scroll bar when there are more than fit.
+                Layout.bottomMargin: list.overflows ? 14 : 0
                 theme: theme
                 isOutput: true
                 name: qsTr("Output")
@@ -233,6 +236,11 @@ Window {
                 keyNavigationEnabled: true
                 activeFocusOnTab: true
                 highlightFollowsCurrentItem: true
+                // Channels are built the moment they scroll into view, not
+                // ahead of time in the background: Qt leaves channels that
+                // were built in the background out of what a screen reader
+                // is told when the machine is busy.
+                cacheBuffer: 0
                 readonly property bool overflows: contentWidth > width + 1
 
                 delegate: ChannelStrip {
