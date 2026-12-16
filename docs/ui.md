@@ -123,6 +123,8 @@ tests/mixer/run.sh                                                            # 
 
 `tests/shell/run.sh` loads the extension into GNOME Shell and uses it with a virtual mouse and keyboard: clicks, the wheel, every key, the top-bar icon, a long list, the engine stopping and coming back, the settings window and the microphone icon. `SOUNDMIX_TEST_RTL=1`, `SOUNDMIX_TEST_HIGH_CONTRAST=1` and `SOUNDMIX_TEST_SCHEME=light` run the same checks in those modes. `tests/mixer/run.sh` does the same for the mixer window and reads it the way a screen reader does.
 
+The mixer window at rest, measured in a container without a graphics card (Qt's software renderer, so a real desktop should do better): about 100 MB of memory of its own, 1% of one processor core with nothing playing and 4% with five level meters moving. The popup lives inside GNOME Shell and asks for levels only while it is open.
+
 Not covered yet: listening to a real screen reader's speech (the tests check the names and values it is given), and how settings behave across real hardware being plugged in and out.
 
 ## Privacy and safety

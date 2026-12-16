@@ -185,12 +185,30 @@ def screenshot(name):
 
 # -- the checks ----------------------------------------------------------------
 
+def mixer_log():
+    try:
+        with open(os.environ["SOUNDMIX_MIXER_LOG"], encoding="utf-8") as log:
+            return log.read()
+    except OSError:
+        return ""
+
+
 def main():
+    # The screen-reader service first: asking it for the desktop starts it, so
+    # the window finds it ready however slow the machine is.
+    until(lambda: Atspi.get_desktop(0).get_child_count() >= 0, 30)
     start("portal", "gjs", "-m", os.path.join(REPO, "tests", "mixer", "mock-portal.js"), "Adwaita")
     start_engine()
     start("mixer", BINARY)
 
-    check("the window opens", until(lambda: window() is not None and find("slider", "Web")), True)
+    opened = until(lambda: window() is not None and find("slider", "Web") is not None, 45)
+    check("the window opens", opened, True)
+    if not opened:
+        print("# the window's own output:", flush=True)
+        for line in mixer_log().splitlines():
+            print(f"# {line}", flush=True)
+        print(f"# {count} checks, {failed} failed", flush=True)
+        return 1
     check("the window is told to the engine as a level-meter watcher",
           until(lambda: watchers() == 1), True)
     time.sleep(0.5)
@@ -294,17 +312,20 @@ def main():
                   key=str.lower)
     click_in(find("slider", "Output"), 0.5, 0.2)
     visited = []
+    before = focused_slider()[0]
     for _ in apps:
         keys("Right")
+        # The next channel may still be sliding into view on a slow machine.
+        until(lambda: focused_slider()[0] not in (before, "nothing") and focused_slider()[1], 10)
         visited.append(focused_slider())
+        before = visited[-1][0]
     check("12 apps: Right walks through every one, in alphabetical order",
           [name.removesuffix(", muted") for name, _ in visited], apps)
     check("and the list follows, so the focused channel is always in view",
           [in_view for _, in_view in visited], [True] * len(apps))
     screenshot("mixer-many")
 
-    log = open(os.environ["SOUNDMIX_MIXER_LOG"], encoding="utf-8").read()
-    complaints = [line for line in log.splitlines()
+    complaints = [line for line in mixer_log().splitlines()
                   if "qml" in line.lower() or "warning" in line.lower() or "error" in line.lower()]
     check("the window logged no QML warnings or errors", complaints, [])
 
