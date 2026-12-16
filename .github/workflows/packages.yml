@@ -57,6 +57,7 @@ jobs:
           sed -n "/^REPO_INDEX_PY=\$(cat <<'REPO_INDEX_EOF'\$/,/^REPO_INDEX_EOF\$/p" packaging/soundmix-sign | sed '1d;$d' | diff - packaging/repo_index.py
           python3 -I -m py_compile packaging/repo_index.py
           bash -n packaging/soundmix-sign
+          bash packaging/sign-test.sh   # finds a release tag's commit, 40 or 64 characters
           bash -n packaging/package-smoke.sh
           for f in packaging/build.sh packaging/install-tree.sh packaging/build-pages.sh packaging/arch/build-pkg.sh packaging/deb/build-deb.sh; do sh -n "$f"; done
       - name: Build
