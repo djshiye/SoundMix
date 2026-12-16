@@ -8,7 +8,7 @@
 # container has Qt's development files and the compilers, and those would hide a runtime
 # dependency the package forgot to ask for.
 #
-# The Ubuntu package is also installed on a booted Ubuntu 26.10 where the popup and the mixer
+# Each package is also installed on a booted copy of its Linux, where the popup and the mixer
 # window are run against the packaged engine (job "integration").
 name: Packages
 
@@ -114,38 +114,6 @@ jobs:
           apt-get update 2>&1 | tee /tmp/update.log
           test "${PIPESTATUS[0]}" -eq 0
           ! grep -E 'NO_PUBKEY|soundmix' /tmp/update.log
-
-  # The whole thing as a user gets it: the package just built is installed on a booted
-  # Ubuntu 26.10 (GNOME 51), a user logs in, three apps play, and the popup and the mixer
-  # window are driven against the packaged engine. The runner is the docker host here,
-  # because a booting systemd needs a host it can ask for cgroups.
-  integration:
-    name: popup and mixer on the installed package
-    needs: [deb]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: deb
-          path: out
-      - name: Popup and mixer window against the real engine
-        env:
-          IMAGE: ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd  # pinned; bump on purpose
-        run: bash scripts/integration-test.sh "$IMAGE" out/soundmix_*_amd64.deb "$RUNNER_TEMP/shots"
-      - name: Keep the screenshots when a check failed
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: integration-shots
-          path: ${{ runner.temp }}/shots
-          retention-days: 7
-          if-no-files-found: ignore
 
   # The Fedora package, built with rpmbuild on Fedora 45.
   rpm:
@@ -272,6 +240,62 @@ jobs:
           grep -q 'D-Bus starts the engine on demand' smoke.log   # the check must not be skipped
           pacman -R --noconfirm soundmix >/dev/null
           bash packaging/package-smoke.sh --removed    # nothing of it is left
+
+  # The whole thing as a user gets it: each package just built is installed on a booted copy
+  # of its own Linux (GNOME 51), a user logs in, three apps play, and the popup and the mixer
+  # window are driven against the packaged engine. The runner is the docker host here,
+  # because a booting systemd needs a host it can ask for cgroups.
+  integration:
+    name: popup and mixer on the installed package (${{ matrix.name }})
+    needs: [deb, rpm, arch]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu 26.10
+            distro: ubuntu
+            artifact: deb
+            file: soundmix_*_amd64.deb
+            image: ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd  # pinned; bump on purpose
+          - name: Fedora 45
+            distro: fedora
+            artifact: rpm
+            file: soundmix-[0-9]*.x86_64.rpm
+            image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c  # pinned; bump on purpose
+          - name: Arch Linux
+            distro: arch
+            artifact: arch
+            file: soundmix-*-x86_64.pkg.tar.xz
+            image: archlinux@sha256:375a401bb3c6376b37f40b6dfa25067db37ec78d0b7af67ae6315f43a0184a9d  # pinned; bump on purpose
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: out
+      - name: Popup and mixer window against the real engine
+        env:
+          DISTRO: ${{ matrix.distro }}
+          IMAGE: ${{ matrix.image }}
+          FILE: ${{ matrix.file }}
+        run: |
+          # FILE is a pattern; it has to be left unquoted to find the package.
+          # shellcheck disable=SC2086
+          bash scripts/integration-test.sh "$DISTRO" "$IMAGE" out/$FILE "$RUNNER_TEMP/shots"
+      - name: Keep the screenshots when a check failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: integration-shots-${{ matrix.distro }}
+          path: ${{ runner.temp }}/shots
+          retention-days: 7
+          if-no-files-found: ignore
 
   # The README's one-line install commands, run for real: each on a fresh copy of its
   # Linux, against a repository signed with a throwaway key and served on the runner
