@@ -68,7 +68,7 @@ jobs:
           name: deb
           path: out/*.deb
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7   # long enough to download one and try it on a real desktop
 
   # The Ubuntu package on a fresh Ubuntu 26.10: install, check, remove, check.
   deb-test:
@@ -146,7 +146,7 @@ jobs:
           name: rpm
           path: out/*.rpm
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7   # long enough to download one and try it on a real desktop
 
   # The Fedora package on a fresh Fedora 45: install, check, remove, check.
   rpm-test:
@@ -207,7 +207,7 @@ jobs:
           name: arch
           path: out/*.pkg.tar.xz
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7   # long enough to download one and try it on a real desktop
 
   # The Arch package on a fresh Arch: install, check, remove, check.
   arch-test:
