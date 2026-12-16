@@ -13,6 +13,10 @@
 #   SOUNDMIX_TEST_HIGH_CONTRAST=1         high contrast
 #   SOUNDMIX_TEST_RTL=1                   right-to-left layout
 #   SOUNDMIX_TEST_ICON_THEME=Yaru         icon theme (for nicer screenshots)
+#
+# tests/integration/run.sh uses one more switch, SOUNDMIX_TEST_SESSION=existing:
+# the shell then joins the session it is started from (its D-Bus, its audio
+# server, the real engine) and loads the installed extension if there is one.
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -20,8 +24,12 @@ work=$(mktemp -d)
 uuid=soundmix@djshiye.github.io
 driver=soundmix-test@djshiye.github.io
 
+existing=
+[ "${SOUNDMIX_TEST_SESSION:-}" = existing ] && existing=1
+
 export HOME="$work/home"
-export XDG_RUNTIME_DIR="$work/run"
+# The session's own runtime directory holds its D-Bus and audio sockets.
+[ -n "$existing" ] || export XDG_RUNTIME_DIR="$work/run"
 export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
 export SOUNDMIX_REPO="$repo"
 export SOUNDMIX_TEST_REPORT="$work/report.txt"
@@ -32,8 +40,11 @@ unset WAYLAND_DISPLAY DISPLAY
 # for updates of them.
 extensions="$work/data/gnome-shell/extensions"
 export XDG_DATA_DIRS="$work/data:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-mkdir -p "$XDG_RUNTIME_DIR" "$HOME" "$extensions"
-chmod 700 "$XDG_RUNTIME_DIR"
+mkdir -p "$HOME" "$extensions"
+if [ -z "$existing" ]; then
+    mkdir -p "$XDG_RUNTIME_DIR"
+    chmod 700 "$XDG_RUNTIME_DIR"
+fi
 [ -n "${SOUNDMIX_TEST_SHOTS:-}" ] && mkdir -p "$SOUNDMIX_TEST_SHOTS"
 
 pids=()
@@ -71,21 +82,28 @@ if [ -d /run/systemd/seats ] && ! gdbus call --system --dest org.freedesktop.DBu
     exit 2
 fi
 
-export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --nofork --nopidfile &
-pids+=($!)
-for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.1; done
-
-if command -v pulseaudio > /dev/null; then
-    pulseaudio -n --daemonize=no --exit-idle-time=-1 --log-target=file:"$work/pulse.log" \
-        --load="module-null-sink sink_name=speakers sink_properties=device.description=Speakers" \
-        --load="module-null-source source_name=microphone description=Microphone" \
-        --load=module-native-protocol-unix &
+if [ -z "$existing" ]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+    dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --nofork --nopidfile &
     pids+=($!)
+    for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.1; done
+
+    if command -v pulseaudio > /dev/null; then
+        pulseaudio -n --daemonize=no --exit-idle-time=-1 --log-target=file:"$work/pulse.log" \
+            --load="module-null-sink sink_name=speakers sink_properties=device.description=Speakers" \
+            --load="module-null-source source_name=microphone description=Microphone" \
+            --load=module-native-protocol-unix &
+        pids+=($!)
+    fi
 fi
 
-cp -r "$repo/extension/$uuid" "$repo/tests/shell/$driver" "$extensions/"
-glib-compile-schemas "$extensions/$uuid/schemas"
+cp -r "$repo/tests/shell/$driver" "$extensions/"
+if [ -n "$existing" ] && [ -d "/usr/share/gnome-shell/extensions/$uuid" ]; then
+    echo "# the installed extension is under test (/usr/share/gnome-shell/extensions/$uuid)"
+else
+    cp -r "$repo/extension/$uuid" "$extensions/"
+    glib-compile-schemas "$extensions/$uuid/schemas"
+fi
 
 gsettings set org.gnome.shell enabled-extensions "['$uuid', '$driver']"
 gsettings set org.gnome.shell disable-user-extensions false
