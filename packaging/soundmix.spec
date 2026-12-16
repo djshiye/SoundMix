@@ -1,5 +1,5 @@
 Name:           soundmix
-Version:        0.1.0
+Version:        0.1.1
 Release:        1%{?dist}
 Summary:        Per-app volume in the GNOME top bar
 # The licence of SoundMix itself. The Rust crates built into the two programs have their
@@ -100,5 +100,8 @@ test "$(%{buildroot}%{_bindir}/soundmixd --version)" = "soundmixd %{version}"
 %{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-soundmix
 
 %changelog
+* Wed Dec 16 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 0.1.1-1
+- Fix startup races, slider jump, double mute and stale meters; fewer engine system calls
+
 * Tue Dec 15 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 0.1.0-1
 - First release
