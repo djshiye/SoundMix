@@ -1,0 +1,267 @@
+# Checks the audio engine on every pull request that touches it, and on main.
+#
+#   checks  formatting, lints (warnings are errors), the unit and state-machine
+#           tests, and the dependency policy in deny.toml (known vulnerabilities,
+#           licences, no C libraries, crates.io only)
+#   live    the release build, installed as the real systemd user unit and started
+#           by D-Bus on demand, tested end to end against a real audio server:
+#           once with PipeWire and once with PulseAudio
+#
+#   distro  the same end-to-end test on booted Fedora 45, Ubuntu 26.10 and Arch
+#           Linux, the releases that ship GNOME 51
+#
+# Kept cheap on purpose: short jobs, a build cache, and nothing runs for changes
+# that cannot affect the engine. The dependency policy covers the mixer window's
+# crates too (one workspace). The Qt mixer and the GNOME extension have their own
+# workflow (ui.yml); the packages have packages.yml.
+name: Engine
+
+on:
+  pull_request:
+    paths:
+      - "crates/**"
+      - "data/**"
+      - "scripts/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "deny.toml"
+      - "rust-toolchain.toml"
+      - ".github/workflows/ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "data/**"
+      - "scripts/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "deny.toml"
+      - "rust-toolchain.toml"
+      - ".github/workflows/ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# A newer push to the same branch replaces the run before it.
+concurrency:
+  group: engine-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # The dependency checker, fetched as a release binary and checked against this
+  # checksum before it runs (the same value its publisher prints next to the file).
+  CARGO_DENY_VERSION: 0.22.3
+  CARGO_DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: engine-checks-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: engine-checks-${{ runner.os }}-
+      - name: Toolchain
+        # rust-toolchain.toml pins the compiler; rustup fetches it on first use.
+        run: rustc --version && cargo --version && cargo clippy --version && cargo fmt --version
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Lints (warnings are errors)
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests
+        # The runner's kernel has Landlock, so the sandbox tests may not skip: one of them
+        # confines a separate process the way the engine confines itself and checks what
+        # the kernel then refuses.
+        run: EXPECT_SANDBOX=1 cargo test --locked
+      - name: Builds with the oldest Rust it promises (Cargo.toml rust-version)
+        run: |
+          msrv="$(awk -F'"' '/^rust-version/ { print $2; exit }' Cargo.toml)"
+          rustup toolchain install "$msrv.0" --profile minimal --no-self-update
+          cargo "+$msrv.0" check --locked
+      - name: The D-Bus contract file matches the code
+        # The test above compares them; this catches a contract regenerated but not committed.
+        run: git diff --exit-code -- data/dbus
+      - name: Dependency policy (vulnerabilities, licences, sources, no C)
+        run: |
+          dir="$(mktemp -d)"
+          file="cargo-deny-$CARGO_DENY_VERSION-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSLo "$dir/$file" "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/$file"
+          echo "$CARGO_DENY_SHA256  $dir/$file" | sha256sum -c -
+          tar -xzf "$dir/$file" -C "$dir" --strip-components=1 --no-same-owner
+          "$dir/cargo-deny" --locked check
+
+  live:
+    name: live (${{ matrix.server }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [pipewire, pulseaudio]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: engine-release-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: engine-release-${{ runner.os }}-
+      - name: Build the release
+        run: cargo build --release --locked
+
+      - name: Audio server and test tools
+        env:
+          SERVER: ${{ matrix.server }}
+        run: |
+          sudo apt-get update -qq
+          case "$SERVER" in
+            pipewire)   server="pipewire pipewire-pulse wireplumber" ;;
+            pulseaudio) server="pulseaudio" ;;
+          esac
+          # shellcheck disable=SC2086
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            dbus-user-session pulseaudio-utils gjs gir1.2-glib-2.0 $server >/dev/null
+
+      - name: A real systemd user session
+        # The runner's own shell is not a login session. Lingering gives its user a
+        # systemd user manager and a session bus, exactly as a desktop login has.
+        run: |
+          sudo loginctl enable-linger "$USER"
+          runtime="/run/user/$(id -u)"
+          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus" >> "$GITHUB_ENV"
+          export XDG_RUNTIME_DIR="$runtime"
+          timeout 30 bash -c 'until systemctl --user is-system-running 2>/dev/null | grep -Eq "running|degraded"; do sleep 0.5; done'
+          systemctl --user daemon-reload
+          systemctl --user start dbus.socket
+          test -S "$runtime/bus"
+
+      - name: Start the audio server
+        env:
+          SERVER: ${{ matrix.server }}
+        run: |
+          case "$SERVER" in
+            pipewire)   systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service ;;
+            pulseaudio) systemctl --user start pulseaudio.socket pulseaudio.service ;;
+          esac
+          # A machine without a sound card still gets a dummy output to play to.
+          timeout 30 bash -c 'until pactl list short sinks 2>/dev/null | grep -q .; do sleep 0.5; done'
+          pactl info | grep -E "Server Name|Default Sink"
+
+      - name: Install the engine the way the packages do
+        run: |
+          sudo install -Dm755 target/release/soundmixd /usr/bin/soundmixd
+          sudo install -Dm644 data/systemd/soundmixd.service /usr/lib/systemd/user/soundmixd.service
+          sudo install -Dm644 data/dbus/io.github.djshiye.SoundMix.service /usr/share/dbus-1/services/io.github.djshiye.SoundMix.service
+          systemctl --user daemon-reload
+          # dbus-daemon reads new service files on reload; dbus-broker does on this call too.
+          busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig
+          # The unit file itself must be free of mistakes systemd can detect.
+          systemd-analyze --user verify /usr/lib/systemd/user/soundmixd.service
+
+      - name: End-to-end test against the D-Bus-activated service
+        # Ubuntu's kernel has Landlock, so the sandbox must report itself enforced.
+        run: EXPECT_SANDBOX=1 KEEP_LOG="$RUNNER_TEMP/soundmixd.log" bash scripts/live-test.sh --installed
+
+      - name: What it costs with ten apps playing
+        # CPU time from the kernel's own accounting: idle, then with every meter on.
+        run: bash scripts/meter-cost.sh --installed
+
+      - name: The engine leaves when its session bus goes away
+        # On a private bus with no sound server: nothing to send, so only listening
+        # to the bus tells the engine that its session has ended.
+        run: bash scripts/bus-gone-test.sh target/release/soundmixd
+
+      - name: The service also starts where user namespaces are refused
+        # Stock Ubuntu desktops refuse user namespaces to unconfined programs. The
+        # unit's ProtectSystem/ProtectHome/PrivateTmp lines need them, so systemd must
+        # skip those lines and still start the engine, with its own sandbox in force.
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          # What systemd needs for those lines is a user namespace it can mount in.
+          if unshare --user --map-root-user --mount true 2>/dev/null; then
+            echo "::notice::user namespaces still work on this runner, so this run could not test the fallback"
+          else
+            echo "::notice::user namespaces are refused here, so the fallback was tested for real"
+          fi
+          systemctl --user stop soundmixd.service
+          since="$(date '+%Y-%m-%d %H:%M:%S')"
+          reply="$(busctl --user get-property io.github.djshiye.SoundMix /io/github/djshiye/SoundMix io.github.djshiye.SoundMix.Mixer1 ApiVersion)"
+          test "$reply" = "u 1"
+          test "$(systemctl --user is-active soundmixd.service)" = active
+          busctl --user call io.github.djshiye.SoundMix /io/github/djshiye/SoundMix io.github.djshiye.SoundMix.Mixer1 GetOutput | grep -q '"default" b true'
+          journalctl --user -u soundmixd.service --since "$since" --no-pager -o cat | tee "$RUNNER_TEMP/fallback.log"
+          grep -Eq 'sandbox: (fully|partially) enforced' "$RUNNER_TEMP/fallback.log"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: What the service looked like
+        if: always()
+        run: |
+          systemctl --user status soundmixd.service --no-pager || true
+          echo "--- engine log"; cat "$RUNNER_TEMP/soundmixd.log" 2>/dev/null || journalctl --user -u soundmixd.service --no-pager | tail -50 || true
+          echo "--- exposure score (lower is tighter)"; systemd-analyze --user security soundmixd.service --no-pager | tail -3 || true
+
+  # The same end-to-end test on the releases that ship GNOME 51, the one supported
+  # GNOME: each is booted with its own systemd, session bus, PipeWire and WirePlumber,
+  # and the engine runs there as the real D-Bus-activated user service.
+  distro:
+    name: live on ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu 26.10
+            distro: ubuntu
+            image: ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd  # pinned; bump on purpose
+          - name: Fedora 45
+            distro: fedora
+            image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c  # pinned; bump on purpose
+          - name: Arch Linux
+            distro: arch
+            image: archlinux@sha256:375a401bb3c6376b37f40b6dfa25067db37ec78d0b7af67ae6315f43a0184a9d  # pinned; bump on purpose
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: engine-release-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: engine-release-${{ runner.os }}-
+      - name: Build the release
+        run: cargo build --release --locked
+      - name: End-to-end test on ${{ matrix.name }}
+        env:
+          DISTRO: ${{ matrix.distro }}
+          IMAGE: ${{ matrix.image }}
+        run: bash scripts/distro-live-test.sh "$DISTRO" "$IMAGE" target/release/soundmixd

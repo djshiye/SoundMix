@@ -13,7 +13,7 @@
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-binary=${1:-"$repo/mixer/target/release/soundmix-mixer"}
+binary=${1:-"$repo/target/release/soundmix-mixer"}
 [ -x "$binary" ] || { echo "not ok - no mixer binary at $binary (build it first)"; exit 2; }
 binary=$(realpath "$binary")
 

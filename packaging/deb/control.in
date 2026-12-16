@@ -1,0 +1,14 @@
+Package: soundmix
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: Dino Klisura <115914552+djshiye@users.noreply.github.com>
+Installed-Size: @SIZE@
+Depends: @SHLIBS@, gnome-shell (>= 51), gnome-shell-common, pipewire-pulse | pulseaudio, dbus-user-session, qml6-module-qtquick, qml6-module-qtquick-window, qml6-module-qtquick-layouts, qml6-module-qtcore, qml6-module-qtqml-workerscript, qt6-wayland
+Recommends: qt6-svg-plugins
+Section: sound
+Priority: optional
+Homepage: https://github.com/djshiye/SoundMix
+Description: Per-app volume in the GNOME top bar
+ See every app that is making sound and set its volume or mute it, straight
+ from the top bar. Comes with a full mixer window and live level meters.
+ Works with PipeWire and PulseAudio.

@@ -1,0 +1,16 @@
+# Nothing is turned on, off or stopped here. The engine is started on demand by D-Bus
+# through its systemd user unit, nothing is enabled at boot, and pacman's own hooks
+# refresh the icon and desktop caches.
+#
+# The pacman repository and its key are not set up by this package either: pacman does
+# not let a package edit /etc/pacman.conf. The install commands in the README do it
+# (they check the key's fingerprint first).
+
+post_install() {
+    echo "SoundMix: log out and back in once. The top-bar menu turns on at your next login."
+}
+
+post_upgrade() {
+    # A running engine keeps the old version until the next login.
+    echo "SoundMix: log out and back in to load the new version."
+}

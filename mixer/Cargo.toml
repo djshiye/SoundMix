@@ -38,8 +38,5 @@ module_name_repetitions = "allow"
 doc_markdown = "allow"
 missing_errors_doc = "allow"
 
-# Only used when this crate is built on its own. Inside the workspace, the
-# workspace's release profile applies.
-[profile.release]
-lto = "thin"
-strip = true
+# The release profile and the pinned crates (Cargo.lock) are the workspace's:
+# see the Cargo.toml one folder up.

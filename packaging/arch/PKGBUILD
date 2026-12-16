@@ -1,0 +1,38 @@
+# SoundMix for Arch Linux. Built by the Release workflow and served, signed with
+# Dino's own key, from the pacman repository at https://djshiye.github.io/SoundMix/arch
+pkgname=soundmix
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Per-app volume in the GNOME top bar"
+# Two compiled programs: this package is for one kind of PC only.
+arch=('x86_64')
+url="https://github.com/djshiye/SoundMix"
+license=('Apache-2.0')
+# GNOME 51 is the one supported GNOME. Arch's gnome-shell carries an epoch (1:51.1-1), and pacman compares
+# the epoch first, so it has to be written here too: without it any version would pass.
+depends=('gnome-shell>=1:51' 'qt6-base' 'qt6-declarative' 'qt6-wayland' 'pulse-native-provider' 'dbus')
+# Lets the mixer show app icons that only exist as SVG. Without it they show as a letter.
+optdepends=('qt6-svg: app icons that only exist as SVG, in the mixer window')
+makedepends=('rust' 'gcc' 'qt6-base' 'qt6-declarative' 'glib2')
+# Both programs are stripped by the release build already. lto is off because the Rust
+# build does its own link-time optimisation and must not be given C++ flags for another.
+options=('!debug' '!strip' '!lto')
+install=soundmix.install
+source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver/$pkgname-$pkgver.tar.gz")
+sha256sums=('@SHA256@')
+
+build() {
+    cd "$pkgname-$pkgver"
+    # Cargo downloads the crates this build needs, so the build needs the network (the
+    # build containers in CI have it). Every crate is pinned by the checksums in
+    # Cargo.lock, and packaging/build.sh uses --locked, so cargo refuses a crate that is
+    # not exactly the one recorded there.
+    export CARGO_HOME="$srcdir/cargo-home"
+    sh packaging/build.sh
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    # The same script the Fedora and Ubuntu packages use, so all three install the same files.
+    sh packaging/install-tree.sh "$PWD" "$pkgdir"
+}

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=SoundMix first run
+Comment=Turns the SoundMix top-bar extension on, once
+Exec=/usr/libexec/soundmix-first-run
+OnlyShowIn=GNOME;
+NoDisplay=true
+Terminal=false
+X-GNOME-Autostart-Phase=Application
+X-GNOME-Autostart-enabled=true
