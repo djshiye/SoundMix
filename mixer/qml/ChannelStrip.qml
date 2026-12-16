@@ -125,25 +125,43 @@ FocusScope {
                 }
             }
 
-            Text {
+            // Name and what is playing. The block always has room for a name
+            // on two lines ("Visual Studio Code"), so that long names stay
+            // readable and the faders of all channels still line up.
+            Item {
                 Layout.fillWidth: true
                 Layout.topMargin: 6
-                text: strip.name
-                color: strip.theme.text
-                font.pixelSize: 14
-                font.weight: Font.DemiBold
-                horizontalAlignment: Text.AlignHCenter
-                elide: Text.ElideRight
-            }
-            Text {
-                Layout.fillWidth: true
-                text: strip.active ? strip.subtitle : qsTr("Paused")
-                color: strip.theme.dim
-                font.pixelSize: 12
-                horizontalAlignment: Text.AlignHCenter
-                elide: Text.ElideRight
-                // Keep the row height even when there is no subtitle.
-                Layout.preferredHeight: implicitHeight > 0 ? implicitHeight : 16
+                Layout.preferredHeight: nameLine.height * 2 + subtitleLabel.height
+
+                Text { id: nameLine; visible: false; text: "X"; font: nameLabel.font }
+
+                Column {
+                    width: parent.width
+                    anchors.verticalCenter: parent.verticalCenter
+                    Text {
+                        id: nameLabel
+                        width: parent.width
+                        text: strip.name
+                        color: strip.theme.text
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        id: subtitleLabel
+                        width: parent.width
+                        // Keep the height even when there is no subtitle.
+                        height: Math.max(implicitHeight, 16)
+                        text: strip.active ? strip.subtitle : qsTr("Paused")
+                        color: strip.theme.dim
+                        font.pixelSize: 12
+                        horizontalAlignment: Text.AlignHCenter
+                        elide: Text.ElideRight
+                    }
+                }
             }
 
             Fader {

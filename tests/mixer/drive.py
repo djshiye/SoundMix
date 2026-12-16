@@ -170,6 +170,11 @@ def xdotool(*args):
     time.sleep(0.4)
 
 
+# Where, down a channel, a click lands low on its fader: the fader takes up
+# roughly the part from a third to four fifths of a channel's height.
+FADER_LOW = 0.7
+
+
 def click_in(node, x_fraction=0.5, y_fraction=0.5, button=1, repeat=1):
     x, y, width, height = box(node)
     xdotool("mousemove", round(x + width * x_fraction), round(y + height * y_fraction))
@@ -241,10 +246,12 @@ def main():
     check("5 streams of 4 apps make 4 channels", len([1 for role, _ in tree() if role == "slider"]), 5)
 
     # Mouse
-    click_in(find("slider", "Web"), 0.5, 0.5)
+    # Low on the fader, well away from its handle (a click on the handle is a
+    # grab and moves nothing).
+    click_in(find("slider", "Web"), 0.5, FADER_LOW)
     web_streams = streams("Web")
-    check(f"a click on a fader sets the volume ({web_streams[0][0]}%)",
-          30 <= web_streams[0][0] <= 70, True)
+    check(f"a click low on a fader sets a low volume ({web_streams[0][0]}%)",
+          5 <= web_streams[0][0] <= 45, True)
     check("the volume reaches every stream of the app", web_streams[0], web_streams[1])
     check("the window shows what the engine has", value("slider", "Web"), web_streams[0][0])
 
@@ -333,6 +340,18 @@ def main():
           [in_view for _, in_view in visited], [True] * len(apps))
     screenshot("mixer-many")
 
+    # The remembered window size is a file anyone can edit.
+    stop("mixer")
+    remembered = os.path.join(os.environ["XDG_CONFIG_HOME"], "SoundMix", "SoundMix.conf")
+    check("the window remembers its size", os.path.exists(remembered), True)
+    with open(remembered, "w", encoding="utf-8") as settings:
+        settings.write("[mixer]\nboost=false\nwidth=200\nheight=150\n")
+    start_mixer()
+    until(lambda: window() is not None and find("slider", "Output") is not None, 45)
+    _, _, width, height = box(window()) if window() else (0, 0, 0, 0)
+    check("a remembered size that is too small is not used",
+          (width >= 420, height >= 480), (True, True))
+
     complaints = [line for line in mixer_log().splitlines()
                   if "qml" in line.lower() or "warning" in line.lower() or "error" in line.lower()]
     check("the window logged no QML warnings or errors", complaints, [])
@@ -389,11 +408,13 @@ def integration():
           [value("slider", slider_name(app)) for app in (one, two, three)],
           [server_says(app)[0] for app in (one, two, three)])
 
-    click_in(find("slider", slider_name(three)), 0.5, 0.5)
-    until(lambda: 30 <= server_says(three)[0] <= 70 and
+    before = server_says(three)[0]
+    click_in(find("slider", slider_name(three)), 0.5, FADER_LOW)
+    until(lambda: 5 <= server_says(three)[0] <= 45 and
           value("slider", slider_name(three)) == server_says(three)[0], 3)
     volume = server_says(three)[0]
-    check(f"a click on a fader reaches the audio server ({volume}%)", 30 <= volume <= 70, True)
+    check(f"a click low on a fader reaches the audio server ({before}% to {volume}%)",
+          before > 45 and 5 <= volume <= 45, True)
     check("and the fader shows what the server has", value("slider", slider_name(three)), volume)
 
     was_muted = server_says(two)[1]

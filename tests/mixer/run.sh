@@ -35,7 +35,10 @@ if [ -z "$existing" ]; then
     mkdir -p "$XDG_RUNTIME_DIR"
     chmod 700 "$XDG_RUNTIME_DIR"
 fi
-[ -n "${SOUNDMIX_TEST_SHOTS:-}" ] && mkdir -p "$SOUNDMIX_TEST_SHOTS"
+if [ -n "${SOUNDMIX_TEST_SHOTS:-}" ]; then
+    command -v import > /dev/null 2>&1 || { echo "not ok - SOUNDMIX_TEST_SHOTS needs ImageMagick (import), which is not installed"; exit 2; }
+    mkdir -p "$SOUNDMIX_TEST_SHOTS"
+fi
 status=0
 
 export QT_QPA_PLATFORM=xcb QT_SCALE_FACTOR=1 QT_QPA_PLATFORMTHEME=

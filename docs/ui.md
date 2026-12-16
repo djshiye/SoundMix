@@ -31,6 +31,13 @@ No more digging through Settings.
 <img src="screenshots/mixer-dark.png" width="760" alt="The SoundMix mixer window: one fader with a level meter per app">
 </div>
 
+**Many apps at once?** Both scroll, and long names stay readable.
+
+<div align="center">
+<img src="screenshots/popup-long-list.png" width="300" alt="The popup with a long list of apps, scrolled">
+<img src="screenshots/mixer-many.png" width="430" alt="The mixer window with many apps: names such as Visual Studio Code take two lines">
+</div>
+
 ## How it fits together
 
 | Part | Where | Built with |
@@ -122,6 +129,15 @@ tests/mixer/run.sh                                                            # 
 ```
 
 `tests/shell/run.sh` loads the extension into GNOME Shell and uses it with a virtual mouse and keyboard: clicks, the wheel, every key, the top-bar icon, a long list, the engine stopping and coming back, the settings window and the microphone icon. `SOUNDMIX_TEST_RTL=1`, `SOUNDMIX_TEST_HIGH_CONTRAST=1` and `SOUNDMIX_TEST_SCHEME=light` run the same checks in those modes. `tests/mixer/run.sh` does the same for the mixer window and reads it the way a screen reader does.
+
+**Against the real engine.** The tests above use a stand-in engine, so one more test runs both interfaces against the real one, with a real audio server and three test apps, and reads every result back from the audio server itself: a click on a slider must change what `pactl` reports, and a change made elsewhere must show up in the open popup and window.
+
+```sh
+tests/integration/with-local-engine.sh path/to/soundmixd path/to/soundmix-mixer   # throw-away session, from a build
+tests/integration/run.sh                                                         # in a session where the package is installed
+```
+
+The package workflow runs `tests/integration/run.sh` on a booted Ubuntu with the built package installed, PipeWire, and the engine running as its sandboxed service.
 
 The mixer window at rest, measured in a container without a graphics card (Qt's software renderer, so a real desktop should do better): about 100 MB of memory of its own, 1% of one processor core with nothing playing and 4% with five level meters moving. The popup lives inside GNOME Shell and asks for levels only while it is open.
 

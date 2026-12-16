@@ -57,11 +57,15 @@ const streams = [
     {id: 44, app_key: 'io.github.celluloid_player.Celluloid', app_name: 'Celluloid', icon_name: 'io.github.celluloid_player.Celluloid', title: 'Big Buck Bunny.mkv', volume: 0.46, muted: false, active: false},
 ];
 if (ARGV.includes('--many')) {
-    const names = ['Spotify', 'Firefox', 'Steam', 'Discord', 'VLC', 'Zoom', 'Podcasts', 'Telegram'];
-    names.forEach((name, i) => streams.push({
-        id: 100 + i, app_key: name.toLowerCase(), app_name: name, icon_name: name.toLowerCase(),
-        title: '', volume: 0.3 + 0.08 * i, muted: false, active: i % 3 !== 2,
-    }));
+    // Two of them have long names, to show how those are laid out.
+    const names = ['Spotify', 'Firefox', 'Steam', 'Discord', 'VLC', 'Zoom', 'Visual Studio Code', 'Telegram Desktop'];
+    names.forEach((name, i) => {
+        const key = name.toLowerCase().replaceAll(' ', '-');
+        streams.push({
+            id: 100 + i, app_key: key, app_name: name, icon_name: key,
+            title: '', volume: 0.3 + 0.08 * i, muted: false, active: i % 3 !== 2,
+        });
+    });
 }
 if (ARGV.includes('--empty'))
     streams.length = 0;
