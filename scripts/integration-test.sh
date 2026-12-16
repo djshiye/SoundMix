@@ -29,7 +29,7 @@ done
 
 # What a login needs, and what the test scripts use to drive and read the two
 # windows. SoundMix itself and everything it depends on come from the package.
-setup='apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends systemd systemd-sysv libpam-systemd dbus-user-session dbus-daemon dbus-bin pipewire pipewire-pulse wireplumber pulseaudio-utils gjs gir1.2-glib-2.0 python3 python3-gi gir1.2-atspi-2.0 at-spi2-core xvfb xauth xdotool libglib2.0-bin fonts-cantarell adwaita-icon-theme >/dev/null'
+setup='apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends systemd systemd-sysv libpam-systemd dbus-user-session dbus-daemon dbus-bin pipewire pipewire-pulse wireplumber pulseaudio-utils gjs gir1.2-glib-2.0 python3 python3-gi gir1.2-atspi-2.0 at-spi2-core xvfb xauth xdotool imagemagick libglib2.0-bin fonts-cantarell adwaita-icon-theme >/dev/null'
 
 # shellcheck source=scripts/lib/booted.sh
 . "$here/scripts/lib/booted.sh"
