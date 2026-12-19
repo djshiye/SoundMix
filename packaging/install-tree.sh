@@ -25,17 +25,25 @@ install -Dm644 "$src/data/dbus/io.github.djshiye.SoundMix.service" "$dest/usr/sh
 install -Dm644 "$src/data/systemd/soundmixd.service" "$dest/usr/lib/systemd/user/soundmixd.service"
 install -Dm644 "$src/data/dbus/io.github.djshiye.SoundMix.Mixer1.xml" "$dest/usr/share/dbus-1/interfaces/io.github.djshiye.SoundMix.Mixer1.xml"
 
-# The GNOME Shell extension, for every user of the PC. Its settings schema is compiled
-# here: a copy compiled on another PC is never shipped.
+# The GNOME Shell extension, for every user of the PC. Its settings schema goes in the system
+# schemas folder (compiled there by the distro's glib trigger), not inside the extension: the
+# extension finds it through the default schema source. Elite's defaults override
+# (90_elite.gschema.override) only works that way, and a copy under schemas/ would be used
+# instead of it.
 ext="$dest/usr/share/gnome-shell/extensions/$uuid"
 install -d "$ext"
 cp -R "$src/extension/$uuid/." "$ext/"
-rm -f "$ext/schemas/gschemas.compiled"
-glib-compile-schemas --strict "$ext/schemas"
+install -d "$dest/usr/share/glib-2.0/schemas"
+for x in "$ext"/schemas/*.gschema.xml; do
+    install -m644 "$x" "$dest/usr/share/glib-2.0/schemas/"
+done
+rm -rf "$ext/schemas"
+glib-compile-schemas --strict --dry-run "$dest/usr/share/glib-2.0/schemas"
 find "$ext" -type d -exec chmod 755 {} +
 find "$ext" -type f -exec chmod 644 {} +
 
-# Turns the extension on once, at a person's first login after the install.
+# Turns the extension on once, at a person's first login after the install (it does nothing
+# when Elite is installed: `elite setup` does that there).
 install -Dm755 "$src/data/first-run/soundmix-first-run" "$dest/usr/libexec/soundmix-first-run"
 install -Dm644 "$src/data/first-run/io.github.djshiye.SoundMix.FirstRun.desktop" "$dest/etc/xdg/autostart/io.github.djshiye.SoundMix.FirstRun.desktop"
 

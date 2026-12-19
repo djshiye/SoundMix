@@ -21,7 +21,7 @@ files=(
     /usr/share/dbus-1/interfaces/io.github.djshiye.SoundMix.Mixer1.xml
     "/usr/share/gnome-shell/extensions/$uuid/metadata.json"
     "/usr/share/gnome-shell/extensions/$uuid/extension.js"
-    "/usr/share/gnome-shell/extensions/$uuid/schemas/gschemas.compiled"
+    /usr/share/glib-2.0/schemas/org.gnome.shell.extensions.soundmix.gschema.xml
     /usr/share/applications/io.github.djshiye.SoundMix.desktop
     /usr/share/icons/hicolor/scalable/apps/io.github.djshiye.SoundMix.svg
     /usr/libexec/soundmix-first-run
@@ -37,6 +37,10 @@ if [ "${1:-}" = --removed ]; then
 fi
 
 for f in "${files[@]}"; do have "$f"; done
+
+# The schema lives in the system folder only: a copy inside the extension would be used instead
+# of the system one, and Elite's defaults override would be ignored.
+if [ -e "/usr/share/gnome-shell/extensions/$uuid/schemas" ]; then bad "the extension has its own schemas/"; else ok "the extension has no schemas/ of its own"; fi
 
 # Nothing in the package may be writable by anyone but root.
 loose="$(find "${files[@]}" "/usr/share/gnome-shell/extensions/$uuid" -perm /022 2>/dev/null | head -5)"

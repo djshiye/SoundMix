@@ -92,6 +92,8 @@ test "$(%{buildroot}%{_bindir}/soundmixd --version)" = "soundmixd %{version}"
 %{_datadir}/dbus-1/services/io.github.djshiye.SoundMix.service
 %{_datadir}/dbus-1/interfaces/io.github.djshiye.SoundMix.Mixer1.xml
 %{_datadir}/gnome-shell/extensions/soundmix@djshiye.github.io/
+# The extension's schema is in the system folder, compiled by glib2's own file trigger.
+%{_datadir}/glib-2.0/schemas/org.gnome.shell.extensions.soundmix.gschema.xml
 %{_libexecdir}/soundmix-first-run
 %config(noreplace) %{_sysconfdir}/xdg/autostart/io.github.djshiye.SoundMix.FirstRun.desktop
 %{_datadir}/applications/io.github.djshiye.SoundMix.desktop

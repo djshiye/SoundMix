@@ -4,6 +4,8 @@ Architecture: @ARCH@
 Maintainer: Dino Klisura <115914552+djshiye@users.noreply.github.com>
 Installed-Size: @SIZE@
 Depends: @SHLIBS@, gnome-shell (>= 51), gnome-shell-common, pipewire-pulse | pulseaudio, dbus-user-session, qml6-module-qtquick, qml6-module-qtquick-window, qml6-module-qtquick-layouts, qml6-module-qtcore, qml6-module-qtqml-workerscript, qt6-wayland
+Replaces: elite (<< 0.2.0~)
+Breaks: elite (<< 0.2.0~)
 Recommends: qt6-svg-plugins
 Section: sound
 Priority: optional
