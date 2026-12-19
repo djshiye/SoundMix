@@ -10,6 +10,9 @@ state="${XDG_STATE_HOME:-$HOME/.local/state}/soundmix"
 note="$state/extension-turned-on"
 
 [ ! -e "$note" ] || exit 0
+# Elite (the harness that installs SoundMix with the rest of its set) switches the extensions
+# on itself, with `elite setup` at first login. Two of us doing it would fight.
+[ ! -e /usr/bin/elite ] || exit 0
 command -v gnome-extensions >/dev/null 2>&1 || exit 0
 # Only once GNOME Shell knows the extension (it reads the list when it starts).
 gnome-extensions info "$uuid" >/dev/null 2>&1 || exit 0
