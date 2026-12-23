@@ -48,8 +48,8 @@ export class VolumeRow extends PopupMenu.PopupBaseMenuItem {
         }, this);
     }
 
-    _init() {
-        super._init({activate: false, style_class: 'soundmix-row'});
+    constructor() {
+        super({activate: false, style_class: 'soundmix-row'});
 
         this._name = '';
         this._volume = 0;
