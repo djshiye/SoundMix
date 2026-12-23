@@ -36,8 +36,8 @@ export class SoundMixIndicator extends PanelMenu.Button {
         GObject.registerClass(this);
     }
 
-    _init(extension, mixer, settings) {
-        super._init(0.5, _('SoundMix'));
+    constructor(extension, mixer, settings) {
+        super(0.5, _('SoundMix'));
 
         this._extension = extension;
         this._mixer = mixer;

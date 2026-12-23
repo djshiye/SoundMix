@@ -39,6 +39,8 @@ const WRITE_INTERVAL_MS = 30;
 // engine's answer to an earlier step arrives while the next one is on its way;
 // without this, fast wheel steps would be lost.
 const HOLD_MS = 300;
+// Changes this close together are one change to the list.
+const BURST_MS = 10;
 const OUTPUT_ID = 0;
 const OUTPUT_HOLD = Symbol('output');
 // The engine opens one meter per stream it shows; this is far more than it lists.
@@ -701,12 +703,13 @@ export class Mixer extends Signals.EventEmitter {
 
     // One volume step on an app with several streams changes each of them,
     // and each change used to rebuild the whole list. Changes that come in
-    // together now cause one rebuild, on the next turn of the main loop.
+    // together now cause one rebuild. They are separate D-Bus messages, so a
+    // busy computer can deliver them a moment apart: wait less than a frame.
     _appsChanged() {
         this._apps = null;
         if (this._appsChangedId)
             return;
-        this._appsChangedId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+        this._appsChangedId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, BURST_MS, () => {
             this._appsChangedId = 0;
             this.emit('apps-changed');
             return GLib.SOURCE_REMOVE;
