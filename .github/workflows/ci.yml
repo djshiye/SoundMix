@@ -28,6 +28,7 @@ on:
       - "rust-toolchain.toml"
       - "packaging/soundmix-sign"
       - "packaging/sign-test.sh"
+      - "packaging/sign-update-test.py"
       - ".github/workflows/ci.yml"
   push:
     branches: [main]
@@ -41,6 +42,7 @@ on:
       - "rust-toolchain.toml"
       - "packaging/soundmix-sign"
       - "packaging/sign-test.sh"
+      - "packaging/sign-update-test.py"
       - ".github/workflows/ci.yml"
   workflow_dispatch:
 
@@ -101,6 +103,8 @@ jobs:
           cargo "+$msrv.0" check --locked
       - name: The release signer finds a tag's commit (40 or 64 characters)
         run: bash packaging/sign-test.sh
+      - name: The release signer keeps itself up to date only from a release it has checked
+        run: python3 -I packaging/sign-update-test.py
       - name: The D-Bus contract file matches the code
         # The test above compares them; this catches a contract regenerated but not committed.
         run: git diff --exit-code -- data/dbus
