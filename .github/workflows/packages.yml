@@ -14,6 +14,16 @@ name: Packages
 
 on:
   workflow_call:
+    outputs:
+      rpm-sums:
+        description: The rpm package's name and SHA-256
+        value: ${{ jobs.rpm.outputs.sums }}
+      deb-sums:
+        description: The deb package's name and SHA-256
+        value: ${{ jobs.deb.outputs.sums }}
+      arch-sums:
+        description: The arch package's name and SHA-256
+        value: ${{ jobs.arch.outputs.sums }}
   workflow_dispatch:
   pull_request:
     types: [labeled, synchronize]
@@ -44,6 +54,8 @@ jobs:
     container: ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd  # pinned; bump on purpose
     permissions:
       contents: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     steps:
       - name: Tools
         run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates python3 cargo g++ qt6-base-dev qt6-declarative-dev libglib2.0-bin dpkg-dev >/dev/null
@@ -67,6 +79,12 @@ jobs:
           sh packaging/build.sh
           sh packaging/deb/build-deb.sh "$ver" out
           test "$(python3 -I packaging/repo_index.py deb-info out/soundmix_"$ver"-1_amd64.deb)" = "soundmix $ver-1 amd64"
+      # The release job compares the packages with these before it uses them: a job's output can't be
+      # changed by another job, an uploaded file could be.
+      - id: sums
+        name: Their SHA-256 sums
+        run: |
+          { echo 'sums<<END'; (cd out && sha256sum -- *); echo END; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: deb
@@ -124,6 +142,8 @@ jobs:
     container: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c  # pinned; bump on purpose
     permissions:
       contents: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     steps:
       - name: Tools
         run: dnf install -y -q --setopt=install_weak_deps=False rpm-build cargo rust gcc-c++ qt6-qtbase-devel qt6-qtdeclarative-devel glib2 systemd-rpm-macros python-rpm-macros desktop-file-utils git-core >/dev/null
@@ -145,6 +165,12 @@ jobs:
           test ! -e ~/rpmbuild/RPMS/noarch
           cp ~/rpmbuild/RPMS/x86_64/soundmix-"$ver"-*.x86_64.rpm out/
           test "$(rpm -qp --qf '%{name} %{version} %{arch}' out/soundmix-"$ver"-*.x86_64.rpm)" = "soundmix $ver x86_64"
+      # The release job compares the packages with these before it uses them: a job's output can't be
+      # changed by another job, an uploaded file could be.
+      - id: sums
+        name: Their SHA-256 sums
+        run: |
+          { echo 'sums<<END'; (cd out && sha256sum -- *); echo END; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: rpm
@@ -193,6 +219,8 @@ jobs:
     container: archlinux@sha256:375a401bb3c6376b37f40b6dfa25067db37ec78d0b7af67ae6315f43a0184a9d  # pinned; bump on purpose
     permissions:
       contents: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     steps:
       - name: Tools
         run: pacman -Syu --noconfirm --needed base-devel git python rust gcc qt6-base qt6-declarative glib2 >/dev/null
@@ -206,6 +234,12 @@ jobs:
           ver="$(awk '/^\[workspace\.package\]/ { f = 1; next } /^\[/ { f = 0 } f && /^version[[:space:]]*=/ { gsub(/[" ]/, "", $3); print $3; exit }' Cargo.toml)"
           su builder -c "git config --global --add safe.directory '$PWD' && sh packaging/arch/build-pkg.sh '$ver' out"
           test "$(python3 -I packaging/repo_index.py pkg-info out/soundmix-"$ver"-1-x86_64.pkg.tar.xz)" = "soundmix $ver-1 x86_64"
+      # The release job compares the packages with these before it uses them: a job's output can't be
+      # changed by another job, an uploaded file could be.
+      - id: sums
+        name: Their SHA-256 sums
+        run: |
+          { echo 'sums<<END'; (cd out && sha256sum -- *); echo END; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: arch
