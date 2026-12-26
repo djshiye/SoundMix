@@ -1,5 +1,5 @@
 Name:           soundmix
-Version:        0.1.3
+Version:        0.9.0
 Release:        1%{?dist}
 Summary:        Per-app volume in the GNOME top bar
 # The licence of SoundMix itself. The Rust crates built into the two programs have their
@@ -102,6 +102,9 @@ test "$(%{buildroot}%{_bindir}/soundmixd --version)" = "soundmixd %{version}"
 %{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-soundmix
 
 %changelog
+* Sat Dec 26 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 0.9.0-1
+- Choose the output from the popup; a button for Audius when it is installed
+
 * Sat Dec 26 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 0.1.3-1
 - Popup works with the engine from login on; meters no longer freeze; no volume leap when a fader is dragged below 100%; quick mute presses, keyboard focus and right-to-left fixes
 
