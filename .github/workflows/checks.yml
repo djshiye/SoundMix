@@ -1,0 +1,91 @@
+# The one workflow that runs on every pull request and on main. It looks at what changed,
+# runs the checks that change needs (ci.yml for the engine, ui.yml for the popup and the
+# mixer window), and ends with "All checks", which is green only if every one of them passed.
+#
+# "All checks" is what main requires before a merge. It always runs, also when nothing had to
+# be checked: a required check that never reports would block a change to the docs for ever.
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# A newer push to the same branch replaces the run before it.
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: What changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      engine: ${{ steps.parts.outputs.engine }}
+      ui: ${{ steps.parts.outputs.ui }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Parts to check
+        id: parts
+        env:
+          # A pull request is checked out merged into its base, so its first parent is the base.
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
+        run: |
+          if files="$(git diff --name-only --no-renames "$BASE" HEAD)"; then
+            bash scripts/changed-parts.sh <<< "$files" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "Cannot tell what changed, so everything is checked."
+            printf 'engine=true\nui=true\n' >> "$GITHUB_OUTPUT"
+          fi
+
+  engine:
+    name: Engine
+    needs: [changes]
+    if: needs.changes.outputs.engine == 'true'
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  ui:
+    name: UI
+    needs: [changes]
+    if: needs.changes.outputs.ui == 'true'
+    uses: ./.github/workflows/ui.yml
+    permissions:
+      contents: read
+
+  all:
+    name: All checks
+    needs: [changes, engine, ui]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Everything this change needs has passed
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          ENGINE: ${{ needs.changes.outputs.engine }} ${{ needs.engine.result }}
+          UI: ${{ needs.changes.outputs.ui }} ${{ needs.ui.result }}
+        run: |
+          echo "what changed: $CHANGES"
+          echo "engine: $ENGINE"
+          echo "ui: $UI"
+          test "$CHANGES" = success
+          for part in "$ENGINE" "$UI"; do
+            # Skipped is fine only for a part that did not need checking.
+            case "$part" in "true success" | "false skipped") ;; *) exit 1 ;; esac
+          done

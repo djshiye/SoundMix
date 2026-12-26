@@ -1,6 +1,7 @@
 # What `cargo deny check` enforces on every crate the engine and the mixer window are
 # built from (one workspace, one Cargo.lock).
-# CI runs it on each pull request (.github/workflows/ci.yml).
+# CI runs it on each pull request that touches the Rust code (.github/workflows/ci.yml) and
+# every Monday (.github/workflows/weekly.yml), with scripts/dependency-policy.sh.
 
 [graph]
 # SoundMix only ships for Linux on x86_64.

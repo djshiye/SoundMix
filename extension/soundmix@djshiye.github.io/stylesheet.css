@@ -115,6 +115,10 @@
     font-size: 0.95em;
 }
 
+.soundmix-footer-full .soundmix-footer-button {
+    padding: 6px 10px;
+}
+
 .soundmix-prefs {
     padding: 8px;
     border-radius: 99px;

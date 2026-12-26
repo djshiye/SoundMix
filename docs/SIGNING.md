@@ -268,8 +268,10 @@ soundmix-sign setup
 ## Each release
 
 1. Raise the version in `Cargo.toml` (`[workspace.package]`) **and** `Version:` in
-   `packaging/soundmix.spec`, and add a line to the spec's `%changelog`. Merge that to `main`.
-   (The Release workflow stops if the two disagree, or if the tag does not match.)
+   `packaging/soundmix.spec`, and add a line to the spec's `%changelog`. In `CHANGELOG.md`, name the
+   **Unreleased** part after the version: it becomes the release notes. Merge that to `main`.
+   (The Release workflow stops if the versions disagree, if the tag does not match, or if
+   `CHANGELOG.md` says nothing about the version.)
 2. Push the tag `vX.Y.Z` on that commit, or start **Release** from the Actions tab on `main`.
 3. The Release workflow builds and tests the packages and makes the **draft** release.
 4. Sign it, by hand or automatically (below). It publishes the release, then GitHub Pages

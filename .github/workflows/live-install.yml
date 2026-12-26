@@ -6,13 +6,16 @@
 # manager is left able to fetch updates.
 #
 # It runs by itself each time the website has been published (after a release is signed),
-# by hand from the Actions tab, and on a pull request that changes this test.
+# every Monday (each Linux moves on between releases: the images are pinned, but the packages
+# SoundMix needs, GNOME included, are the newest ones), by hand from the Actions tab, and on a pull request that changes this test.
 name: Live install lines
 
 on:
   workflow_run:
     workflows: ["GitHub Pages"]
     types: [completed]
+  schedule:
+    - cron: "17 5 * * 1"
   workflow_dispatch:
   pull_request:
     paths:
