@@ -1,5 +1,5 @@
 Name:           soundmix
-Version:        0.1.2
+Version:        0.1.3
 Release:        1%{?dist}
 Summary:        Per-app volume in the GNOME top bar
 # The licence of SoundMix itself. The Rust crates built into the two programs have their
@@ -102,6 +102,9 @@ test "$(%{buildroot}%{_bindir}/soundmixd --version)" = "soundmixd %{version}"
 %{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-soundmix
 
 %changelog
+* Sat Dec 26 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 0.1.3-1
+- Popup works with the engine from login on; meters no longer freeze; no volume leap when a fader is dragged below 100%; quick mute presses, keyboard focus and right-to-left fixes
+
 * Sat Dec 19 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 0.1.2-1
 - Packages for Elite 0.2: each app installs from its own signed repository, and takes over its files from the old Elite package
 
