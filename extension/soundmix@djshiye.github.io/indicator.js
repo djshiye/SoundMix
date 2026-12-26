@@ -297,8 +297,12 @@ export class SoundMixIndicator extends PanelMenu.Button {
         const apps = this._visibleApps();
         const wanted = new Set(apps.map(app => app.key));
         let sameSet = wanted.size === this._rows.size;
+        const previousRows = this._streamSection.box.get_children();
+        let lostFocusIndex = -1;
         for (const [key, row] of this._rows) {
             if (!wanted.has(key)) {
+                if (this.menu.isOpen && row.has_key_focus())
+                    lostFocusIndex = previousRows.indexOf(row);
                 row.destroy();
                 this._rows.delete(key);
                 sameSet = false;
@@ -327,6 +331,13 @@ export class SoundMixIndicator extends PanelMenu.Button {
         const empty = apps.length === 0;
         this._emptyItem.visible = empty;
         this._scrollView.visible = !empty;
+
+        if (lostFocusIndex >= 0) {
+            const remaining = this._streamSection.box.get_children();
+            const fallback = remaining[Math.min(lostFocusIndex, remaining.length - 1)] ??
+                (this._outputRow.visible ? this._outputRow : null);
+            fallback?.grab_key_focus();
+        }
     }
 
     _createRow(key) {

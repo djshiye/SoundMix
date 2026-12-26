@@ -34,6 +34,7 @@ impl DesktopIndex {
     #[must_use]
     pub fn scan() -> Self {
         let mut index = Self::default();
+        let mut hidden_display = Vec::new();
         let locales = locale_candidates(
             env::var("LC_ALL")
                 .ok()
@@ -44,7 +45,15 @@ impl DesktopIndex {
                 .unwrap_or_default(),
         );
         for dir in application_dirs() {
-            index.scan_dir(&dir, &dir, 0, &locales);
+            index.scan_dir(&dir, &dir, 0, &locales, &mut hidden_display);
+        }
+        // Visible applications win key collisions; `NoDisplay=true` entries
+        // still act as a fallback when no visible entry claimed a key.
+        for (id, parsed) in hidden_display {
+            if index.entries.len() >= MAX_ENTRIES {
+                break;
+            }
+            index.insert(id, parsed);
         }
         tracing::debug!(entries = index.entries.len(), "desktop entries indexed");
         index
@@ -66,11 +75,22 @@ impl DesktopIndex {
         .cloned()
     }
 
-    fn scan_dir(&mut self, root: &Path, dir: &Path, depth: usize, locales: &[String]) {
+    fn scan_dir(
+        &mut self,
+        root: &Path,
+        dir: &Path,
+        depth: usize,
+        locales: &[String],
+        deferred: &mut Vec<(String, ParsedEntry)>,
+    ) {
         let Ok(read_dir) = fs::read_dir(dir) else {
             return;
         };
-        for entry in read_dir.flatten() {
+        // Sort entries so precedence within a directory does not depend on
+        // filesystem iteration order.
+        let mut entries: Vec<fs::DirEntry> = read_dir.flatten().collect();
+        entries.sort_by_key(fs::DirEntry::file_name);
+        for entry in entries {
             if self.entries.len() >= MAX_ENTRIES {
                 return;
             }
@@ -81,7 +101,7 @@ impl DesktopIndex {
             };
             if meta.is_dir() {
                 if depth < MAX_DEPTH {
-                    self.scan_dir(root, &path, depth + 1, locales);
+                    self.scan_dir(root, &path, depth + 1, locales, deferred);
                 }
             } else if meta.is_file()
                 && meta.len() <= MAX_FILE_BYTES
@@ -90,7 +110,13 @@ impl DesktopIndex {
                 && let Ok(text) = fs::read_to_string(&path)
                 && let Some(parsed) = parse_entry(&text, locales)
             {
-                self.insert(id, parsed);
+                if parsed.no_display {
+                    if deferred.len() < MAX_ENTRIES {
+                        deferred.push((id, parsed));
+                    }
+                } else {
+                    self.insert(id, parsed);
+                }
             }
         }
     }
@@ -178,6 +204,7 @@ struct ParsedEntry {
     icon: String,
     wm_class: Option<String>,
     exec_binary: Option<String>,
+    no_display: bool,
 }
 
 /// The `Name[...]` suffixes to try for a locale such as `de_DE.UTF-8@euro`,
@@ -213,10 +240,12 @@ fn locale_candidates(locale: &str) -> Vec<String> {
 }
 
 /// Parses the `[Desktop Entry]` group. Returns `None` for entries that are not
-/// applications or have no name. `locales` picks the translated name.
+/// applications, are marked `Hidden=true`, or have no name. `locales` picks the
+/// translated name.
 fn parse_entry(text: &str, locales: &[String]) -> Option<ParsedEntry> {
     let mut in_group = false;
     let (mut name, mut icon, mut wm_class, mut exec, mut kind) = (None, None, None, None, None);
+    let (mut hidden, mut no_display) = (false, false);
     // Best translated name so far, with its rank in `locales` (lower is better).
     let mut translated: Option<(usize, String)> = None;
 
@@ -242,6 +271,8 @@ fn parse_entry(text: &str, locales: &[String]) -> Option<ParsedEntry> {
             "StartupWMClass" => wm_class = Some(value),
             "Exec" => exec = Some(value),
             "Type" => kind = Some(value),
+            "Hidden" => hidden = value == "true",
+            "NoDisplay" => no_display = value == "true",
             key => {
                 if let Some(locale) = key.strip_prefix("Name[").and_then(|k| k.strip_suffix(']'))
                     && let Some(rank) = locales.iter().position(|l| l == locale)
@@ -254,7 +285,7 @@ fn parse_entry(text: &str, locales: &[String]) -> Option<ParsedEntry> {
         }
     }
 
-    if kind.as_deref().is_some_and(|k| k != "Application") {
+    if hidden || kind.as_deref().is_some_and(|k| k != "Application") {
         return None;
     }
     let name = translated
@@ -266,6 +297,7 @@ fn parse_entry(text: &str, locales: &[String]) -> Option<ParsedEntry> {
         icon: icon.unwrap_or_default(),
         wm_class: wm_class.filter(|s| !s.is_empty()),
         exec_binary: exec.as_deref().and_then(exec_binary),
+        no_display,
     })
 }
 
@@ -330,12 +362,13 @@ mod tests {
                 icon: "com.spotify.Client".into(),
                 wm_class: Some("spotify".into()),
                 exec_binary: Some("spotify".into()),
+                no_display: false,
             })
         );
     }
 
     #[test]
-    fn skips_non_applications_and_nameless_entries() {
+    fn skips_non_applications_hidden_and_nameless_entries() {
         assert_eq!(
             parse_entry("[Desktop Entry]\nType=Link\nName=x\n", &[]),
             None
@@ -343,6 +376,21 @@ mod tests {
         assert_eq!(
             parse_entry("[Desktop Entry]\nType=Application\n", &[]),
             None
+        );
+        assert_eq!(
+            parse_entry(
+                "[Desktop Entry]\nType=Application\nName=Deleted\nHidden=true\n",
+                &[]
+            ),
+            None
+        );
+        assert_eq!(
+            parse_entry(
+                "[Desktop Entry]\nType=Application\nName=Helper\nNoDisplay=true\n",
+                &[]
+            )
+            .map(|e| e.no_display),
+            Some(true)
         );
         assert_eq!(parse_entry("garbage\u{0}\n=\n[[", &[]), None);
     }

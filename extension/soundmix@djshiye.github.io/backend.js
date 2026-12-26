@@ -167,10 +167,11 @@ class GvcSource extends Signals.EventEmitter {
     /** @returns {StreamInfo} */
     _describe(stream) {
         const appName = stream.get_name() || '';
+        const appId = stream.get_application_id() || '';
         return {
             id: stream.id,
-            appKey: stream.get_application_id() || appName.toLowerCase(),
-            appId: stream.get_application_id() || '',
+            appKey: (appId || appName).toLowerCase() || `stream-${stream.id}`,
+            appId,
             appName,
             iconName: stream.get_icon_name() || '',
             title: stream.get_description() || '',
@@ -201,8 +202,17 @@ class GvcSource extends Signals.EventEmitter {
 
 // ---------------------------------------------------------------------------
 
+const MAX_TEXT = 256;
+const MAX_STREAMS = 256;
+
+function safeText(value) {
+    return typeof value === 'string' ? value.slice(0, MAX_TEXT) : '';
+}
+
 function unpackDict(dict) {
     const out = {};
+    if (!dict || typeof dict !== 'object')
+        return out;
     for (const [key, value] of Object.entries(dict))
         out[key] = value instanceof GLib.Variant ? value.recursiveUnpack() : value;
     return out;
@@ -213,14 +223,15 @@ function streamFromDict(dict) {
     const d = unpackDict(dict);
     if (!Number.isInteger(d.id))
         return null;
-    const appName = typeof d.app_name === 'string' ? d.app_name : '';
+    const appName = safeText(d.app_name);
+    const appKey = safeText(d.app_key) || appName.toLowerCase() || `stream-${d.id}`;
     return {
         id: d.id,
-        appKey: typeof d.app_key === 'string' && d.app_key ? d.app_key : appName.toLowerCase(),
-        appId: typeof d.app_id === 'string' ? d.app_id : '',
+        appKey,
+        appId: safeText(d.app_id),
         appName,
-        iconName: typeof d.icon_name === 'string' ? d.icon_name : '',
-        title: typeof d.title === 'string' ? d.title : '',
+        iconName: safeText(d.icon_name),
+        title: safeText(d.title),
         volume: clampVolume(d.volume),
         muted: d.muted === true,
         active: d.active !== false,
@@ -233,9 +244,8 @@ function outputFromDict(dict) {
     // No audio server, or no output device: the engine sends an empty record.
     if (typeof d.volume !== 'number')
         return null;
-    const text = value => typeof value === 'string' ? value : '';
     return {
-        description: text(d.description) || text(d.name),
+        description: safeText(d.description) || safeText(d.name),
         volume: clampVolume(d.volume),
         muted: d.muted === true,
     };
@@ -468,17 +478,27 @@ class EngineSource extends Signals.EventEmitter {
         });
         const [streamsReply, outputReply] = await Promise.all([
             callAsync(proxy, 'GetStreams', null, cancellable),
-            callAsync(proxy, 'GetOutput', null, cancellable),
+            // When no audio server or default output exists yet, the engine
+            // answers GetOutput with NotFound. Treat that as "no output" rather
+            // than dropping the engine connection.
+            callAsync(proxy, 'GetOutput', null, cancellable).catch(e => {
+                if (e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    throw e;
+                return null;
+            }),
         ]);
         if (cancellable.is_cancelled())
             return;
 
         const [dicts] = streamsReply.deepUnpack();
-        for (const stream of dicts.map(streamFromDict)) {
-            if (stream)
-                this._streams.set(stream.id, stream);
+        if (Array.isArray(dicts)) {
+            for (const dict of dicts.slice(0, MAX_STREAMS)) {
+                const stream = streamFromDict(dict);
+                if (stream)
+                    this._streams.set(stream.id, stream);
+            }
         }
-        this._output = outputFromDict(outputReply.deepUnpack()[0]);
+        this._output = outputReply ? outputFromDict(outputReply.deepUnpack()[0]) : null;
         const replay = pending;
         pending = null;
         for (const [name, params] of replay)
@@ -546,12 +566,33 @@ class EngineSource extends Signals.EventEmitter {
         this.emit('state-changed');
     }
 
+    _refreshOutput() {
+        if (!this._proxy)
+            return;
+        const cancellable = this._cancellable;
+        callAsync(this._proxy, 'GetOutput', null, cancellable).then(reply => {
+            if (cancellable?.is_cancelled())
+                return;
+            this._output = outputFromDict(reply.deepUnpack()[0]);
+            this.emit('output-changed');
+        }, e => {
+            if (e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                return;
+            if (this._output !== null) {
+                this._output = null;
+                this.emit('output-changed');
+            }
+        });
+    }
+
     _onSignal(name, params, live = true) {
         switch (name) {
         case 'StreamAdded':
         case 'StreamChanged': {
             const stream = streamFromDict(params.deepUnpack()[0]);
             if (!stream)
+                break;
+            if (!this._streams.has(stream.id) && this._streams.size >= MAX_STREAMS)
                 break;
             this._streams.set(stream.id, stream);
             this.emit('changed');
@@ -566,6 +607,10 @@ class EngineSource extends Signals.EventEmitter {
         case 'OutputChanged':
             this._output = outputFromDict(params.deepUnpack()[0]);
             this.emit('output-changed');
+            break;
+        case 'OutputsChanged':
+            if (live)
+                this._refreshOutput();
             break;
         case 'Levels': {
             // The engine sends levels to everyone. Unpacking them 30 times a

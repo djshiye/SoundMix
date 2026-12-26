@@ -21,6 +21,7 @@ FocusScope {
     Accessible.onToggleAction: toggle.toggled(!checked)
     Keys.onSpacePressed: toggle.toggled(!checked)
     Keys.onReturnPressed: toggle.toggled(!checked)
+    Keys.onEnterPressed: toggle.toggled(!checked)
 
     Row {
         id: row
@@ -38,8 +39,8 @@ FocusScope {
             height: 26
             radius: 13
             color: toggle.checked ? toggle.theme.accent : toggle.theme.track
-            border.width: toggle.activeFocus ? 2 : 0
-            border.color: toggle.theme.text
+            border.width: toggle.activeFocus ? 2 : (toggle.theme.highContrast ? 1 : 0)
+            border.color: toggle.activeFocus ? toggle.theme.text : toggle.theme.border
             Behavior on color { ColorAnimation { duration: toggle.theme.quick } }
 
             Rectangle {

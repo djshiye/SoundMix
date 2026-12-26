@@ -34,7 +34,7 @@ QtObject {
     readonly property color accent: dark ? "#3584e4" : "#1c71d8"
     readonly property color mutedFill: dark ? "#6b6b74" : "#b4b3b0"
     readonly property color handle: "#ffffff"
-    readonly property color danger: dark ? "#ff7b63" : "#c01c28"
+    readonly property color danger: dark ? "#e01b24" : "#c01c28"
 
     readonly property color meterLow: "#33d17a"
     readonly property color meterMid: "#f6d32d"

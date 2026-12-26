@@ -34,12 +34,14 @@ Item {
             let hash = 0;
             for (let i = 0; i < root.appName.length; i++)
                 hash = (hash * 31 + root.appName.charCodeAt(i)) % 360;
-            return Qt.hsla(hash / 360, 0.55, 0.52, 1);
+            return Qt.hsla(hash / 360, 0.55, 0.38, 1);
         }
 
         Text {
             anchors.centerIn: parent
-            text: root.appName.length > 0 ? root.appName.charAt(0).toUpperCase() : "♪"
+            text: root.appName.length > 0
+                ? String.fromCodePoint(root.appName.codePointAt(0)).toUpperCase()
+                : "♪"
             color: "white"
             font.pixelSize: parent.height * 0.5
             font.weight: Font.DemiBold

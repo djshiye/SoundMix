@@ -39,6 +39,10 @@
     text-align: right;
 }
 
+.soundmix-percent:rtl {
+    text-align: left;
+}
+
 .soundmix-app-icon {
     border-radius: 8px;
 }

@@ -46,8 +46,18 @@ Window {
     }
 
     readonly property real maximum: settings.boost ? 1.5 : 1
-    readonly property var output: engine.outputJson !== "" ? JSON.parse(engine.outputJson) : null
+    readonly property var output: {
+        if (engine.outputJson === "")
+            return null;
+        try {
+            return JSON.parse(engine.outputJson);
+        } catch (error) {
+            console.warn("SoundMix: bad output record from the engine:", error);
+            return null;
+        }
+    }
     readonly property bool connected: engine.state === "connected"
+    property int playingCount: 0
     property real outputPeak: 0
     property bool metersSeen: false
 
@@ -75,7 +85,11 @@ Window {
             if (!wanted.has(apps.get(i).appKey))
                 apps.remove(i);
         }
+        let playing = 0;
         records.forEach((r, position) => {
+            const active = r.active !== false;
+            if (active)
+                playing++;
             const row = {
                 appKey: r.key,
                 appName: r.name || qsTr("Unknown app"),
@@ -83,7 +97,7 @@ Window {
                 subtitle: subtitleFor(r),
                 volume: Number(r.volume) || 0,
                 muted: r.muted === true,
-                active: r.active !== false,
+                active: active,
             };
             let index = -1;
             for (let i = position; i < apps.count; i++) {
@@ -100,6 +114,7 @@ Window {
                 apps.set(position, row);
             }
         });
+        playingCount = playing;
     }
 
     // The engine does not repeat a level that stays the same, so levels from
@@ -178,16 +193,10 @@ Window {
                 Text {
                     color: theme.dim
                     font.pixelSize: 13
-                    text: {
-                        if (!window.connected)
-                            return qsTr("Not connected");
-                        let playing = 0;
-                        for (let i = 0; i < apps.count; i++)
-                            playing += apps.get(i).active ? 1 : 0;
-                        return playing === 0 ? qsTr("Nothing is playing")
-                             : playing === 1 ? qsTr("1 app is playing")
-                             : qsTr("%1 apps are playing").arg(playing);
-                    }
+                    text: !window.connected ? qsTr("Not connected")
+                        : window.playingCount === 0 ? qsTr("Nothing is playing")
+                        : window.playingCount === 1 ? qsTr("1 app is playing")
+                        : qsTr("%1 apps are playing").arg(window.playingCount)
                 }
             }
 
@@ -223,12 +232,14 @@ Window {
                 subtitle: window.output ? (window.output.description || "") : ""
                 volume: window.output ? Number(window.output.volume) || 0 : 0
                 muted: window.output ? window.output.muted === true : false
-                maximum: window.maximum
+                maximum: Math.max(window.maximum,
+                    window.output && Number(window.output.volume) > 1.001 ? 1.5 : 1)
                 peak: window.outputPeak
                 meterVisible: window.metersSeen
                 onVolumeRequested: volume => window.engine.setOutputVolume(volume)
                 onMuteRequested: muted => window.engine.setOutputMute(muted)
-                KeyNavigation.right: list
+                KeyNavigation.right: window.LayoutMirroring.enabled ? null : list
+                KeyNavigation.left: window.LayoutMirroring.enabled ? list : null
             }
 
             Rectangle {
@@ -277,6 +288,8 @@ Window {
                     maximum: Math.max(window.maximum, model.volume > 1.001 ? 1.5 : 1)
                     meterVisible: window.metersSeen && model.active
                     focus: ListView.isCurrentItem
+                    KeyNavigation.left: !window.LayoutMirroring.enabled && index === 0 && outputStrip.visible ? outputStrip : null
+                    KeyNavigation.right: window.LayoutMirroring.enabled && index === 0 && outputStrip.visible ? outputStrip : null
                     onActiveFocusChanged: if (activeFocus) ListView.view.currentIndex = index
                     onVolumeRequested: volume => window.engine.setAppVolume(appKey, volume)
                     onMuteRequested: muted => window.engine.setAppMute(appKey, muted)
@@ -470,6 +483,7 @@ Window {
                     Accessible.name: retryLabel.text
                     Accessible.onPressAction: window.engine.retry()
                     Keys.onReturnPressed: window.engine.retry()
+                    Keys.onEnterPressed: window.engine.retry()
                     Keys.onSpacePressed: window.engine.retry()
 
                     Text {

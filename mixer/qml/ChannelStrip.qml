@@ -27,7 +27,7 @@ FocusScope {
     // For screen readers this is a slider from 0 to 100 (or 150) percent.
     // Qt reads the four properties below to answer what the value is.
     Accessible.role: Accessible.Slider
-    Accessible.name: muted ? qsTr("%1, muted").arg(name) : name
+    Accessible.name: shownMuted ? qsTr("%1, muted").arg(name) : name
     Accessible.description: qsTr("Up and Down change the volume. M mutes.")
     readonly property real value: Math.round(shown * 100)
     readonly property real from: 0
@@ -42,7 +42,20 @@ FocusScope {
     readonly property real shown: _mine ? _local : volume
     onVolumeChanged: if (!_mine) _local = volume
 
+    // Hold mute toggles the same way so a quick double press toggles back
+    // instead of sending the same mute state twice before the echo returns.
+    property bool _localMuted: muted
+    readonly property bool shownMuted: muteHoldTimer.running ? _localMuted : muted
+    onMutedChanged: if (!muteHoldTimer.running) _localMuted = muted
+
     Timer { id: holdTimer; interval: 300 }
+    Timer { id: muteHoldTimer; interval: 300 }
+
+    function toggleMute() {
+        _localMuted = !shownMuted;
+        muteHoldTimer.restart();
+        strip.muteRequested(_localMuted);
+    }
 
     function request(value) {
         _local = Math.min(Math.max(value, 0), maximum);
@@ -79,7 +92,9 @@ FocusScope {
         case Qt.Key_Home: request(maximum); break;
         case Qt.Key_End: request(0); break;
         case Qt.Key_M:
-        case Qt.Key_Space: strip.muteRequested(!muted); break;
+        case Qt.Key_Space:
+        case Qt.Key_Return:
+        case Qt.Key_Enter: toggleMute(); break;
         default: return;
         }
         event.accepted = true;
@@ -176,7 +191,7 @@ FocusScope {
                 maximum: strip.maximum
                 peak: strip.peak
                 meterVisible: strip.meterVisible
-                muted: strip.muted
+                muted: strip.shownMuted
                 onMoved: value => { strip.forceActiveFocus(); strip.request(value); }
                 onResetRequested: strip.request(1)
             }
@@ -184,7 +199,7 @@ FocusScope {
             Text {
                 Layout.fillWidth: true
                 text: qsTr("%1%").arg(Math.round(strip.shown * 100))
-                color: strip.muted ? strip.theme.dim : strip.theme.text
+                color: strip.shownMuted ? strip.theme.dim : strip.theme.text
                 font.pixelSize: 17
                 font.weight: Font.DemiBold
                 horizontalAlignment: Text.AlignHCenter
@@ -197,27 +212,27 @@ FocusScope {
                 Layout.preferredWidth: 44
                 Layout.preferredHeight: 36
                 radius: 18
-                color: strip.muted ? strip.theme.danger
+                color: strip.shownMuted ? strip.theme.danger
                      : muteHover.hovered ? strip.theme.track : "transparent"
-                border.width: strip.muted ? 0 : 1
-                border.color: strip.theme.track
+                border.width: strip.shownMuted ? 0 : 1
+                border.color: strip.theme.highContrast ? strip.theme.border : strip.theme.track
                 Behavior on color { ColorAnimation { duration: strip.theme.quick } }
                 scale: muteTap.pressed ? 0.94 : 1
                 Behavior on scale { NumberAnimation { duration: strip.theme.quick } }
 
                 Accessible.role: Accessible.Button
-                Accessible.name: strip.muted ? qsTr("Unmute %1").arg(strip.name) : qsTr("Mute %1").arg(strip.name)
-                Accessible.onPressAction: strip.muteRequested(!strip.muted)
+                Accessible.name: strip.shownMuted ? qsTr("Unmute %1").arg(strip.name) : qsTr("Mute %1").arg(strip.name)
+                Accessible.onPressAction: strip.toggleMute()
 
                 Glyph {
                     anchors.centerIn: parent
                     width: 18; height: 18
-                    name: strip.muted || strip.shown <= 0 ? "volume-muted"
+                    name: strip.shownMuted || strip.shown <= 0 ? "volume-muted"
                         : strip.shown < 0.5 ? "volume-low" : "volume-high"
-                    color: strip.muted ? "white" : strip.theme.text
+                    color: strip.shownMuted ? "white" : strip.theme.text
                 }
                 HoverHandler { id: muteHover; cursorShape: Qt.PointingHandCursor }
-                TapHandler { id: muteTap; onTapped: strip.muteRequested(!strip.muted) }
+                TapHandler { id: muteTap; onTapped: strip.toggleMute() }
             }
         }
     }

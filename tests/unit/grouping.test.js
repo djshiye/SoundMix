@@ -103,6 +103,10 @@ levels.update([[1, 7], [2, -3]]);
 check('levels are kept between 0 and 1', [levels.peakOf([1]), levels.peakOf([2])], [1, 0]);
 levels.update([[1, NaN], ['x', 0.5], [1.5, 0.5]]);
 check('nonsense is ignored', levels.peakOf([1]), 1);
+check('non-array input is ignored', [...levels.update(null)], []);
+check('malformed entries are skipped without throwing',
+    [...levels.update([null, [2], 'bad', [1, 0.25]])], [1]);
+check('valid entries after malformed ones still apply', levels.peakOf([1]), 0.25);
 levels.keepOnly([2]);
 check('streams that went away are forgotten', levels.peakOf([1]), 0);
 levels.update([[2, 0.4]]);
