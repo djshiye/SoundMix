@@ -903,9 +903,66 @@ async function testFocusAfterAppEnds(t) {
     await t.closePopup();
 }
 
+// Audius is a separate app. With it installed the popup has a button that opens
+// it; without it nothing in the popup mentions it.
+async function testAudius(t) {
+    const button = () => t.indicator._audiusButton;
+    const applications = GLib.build_filenamev([GLib.get_user_data_dir(), 'applications']);
+    const entry = GLib.build_filenamev([applications, 'io.github.djshiye.Audius.desktop']);
+    // The other two apps the popup has buttons for, so that the row is at its fullest.
+    const others = ['io.github.djshiye.SoundMix.desktop', 'gnome-sound-panel.desktop'];
+    const opened = GLib.build_filenamev([GLib.get_home_dir(), 'audius-opened']);
+    const installed = () =>
+        Shell.AppSystem.get_default().lookup_app('io.github.djshiye.Audius.desktop') !== null;
+
+    await t.startEngine();
+    await t.openPopup();
+    t.check('without Audius there is no button for it', button().visible, false);
+    await t.closePopup();
+
+    GLib.mkdir_with_parents(applications, 0o755);
+    GLib.file_set_contents(entry,
+        `[Desktop Entry]\nType=Application\nName=Audius\nExec=touch ${opened}\n`);
+    for (const id of others) {
+        GLib.file_set_contents(GLib.build_filenamev([applications, id]),
+            '[Desktop Entry]\nType=Application\nName=Test\nExec=true\n');
+    }
+    const lookup = id => Shell.AppSystem.get_default().lookup_app(id) !== null;
+    t.check('the shell notices that Audius was installed',
+        await until(() => installed() && others.every(lookup), 15000));
+    await t.openPopup();
+    t.check('with Audius installed its button is there', button().visible);
+    const [x] = button().get_transformed_position();
+    const [menuX] = t.indicator.menu.box.get_transformed_position();
+    const fits = [button(), t.indicator._mixerButton, t.indicator._soundSettingsButton,
+        t.indicator._prefsButton].every(actor => {
+        const [left] = actor.get_transformed_position();
+        return actor.visible && left >= menuX &&
+            left + actor.width <= menuX + t.indicator.menu.box.width &&
+            // Narrower than it wants to be means that its text is cut off.
+            actor.width >= actor.get_preferred_width(-1)[1] - 0.5;
+    });
+    t.check(`and every button at the bottom fits in full (Audius at ${Math.round(x - menuX)} px)`, fits);
+    t.check('screen reader: the button is named after what it does',
+        button().get_accessible().accessible_name, 'Open Audius');
+    await t.screenshot('popup-audius');
+    await t.moveTo(button());
+    await t.click();
+    t.check('a click on it opens Audius',
+        await until(() => GLib.file_test(opened, GLib.FileTest.EXISTS)));
+    t.check('and closes the popup', t.indicator.menu.isOpen, false);
+
+    GLib.unlink(entry);
+    others.forEach(id => GLib.unlink(GLib.build_filenamev([applications, id])));
+    t.check('the shell notices that Audius was removed', await until(() => !installed(), 15000));
+    await t.openPopup();
+    t.check('once it is removed the button is gone again', button().visible, false);
+    await t.closePopup();
+}
+
 const SUITES = [testPointer, testKeyboard, testTopBarIcon, testEngineStates, testLongList,
     testAccessibility, testWithoutEngine, testMicrophoneIcon, testSettings, testLifecycle, testRaces,
-    testNoOutput, testFocusAfterAppEnds];
+    testNoOutput, testFocusAfterAppEnds, testAudius];
 
 // Disabling the extension under test makes the shell restart every extension
 // loaded after it, this one included. The checks must still run only once.

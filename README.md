@@ -66,6 +66,7 @@ Packages are built by GitHub Actions and signed on the maintainer's own PC. The 
 - **Scroll anywhere.** Scroll on a row to nudge that app. Scroll on the top-bar icon to change the output volume. Middle-click the icon to mute everything.
 - **Follows your system.** Light, dark and high-contrast come from your GNOME theme.
 - **A full mixer window** when you want more room: a small mixing desk with one fader per app.
+- **Works with [Audius](https://github.com/djshiye/audius).** If you use it for your RME Babyface, the popup has a button that opens it, to switch between headphones and speakers. Without Audius, nothing changes.
 - **Costs nothing when idle.** The engine starts on demand, sleeps until something changes, and meters only while you are looking.
 
 <div align="center">

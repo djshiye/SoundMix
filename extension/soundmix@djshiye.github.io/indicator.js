@@ -19,6 +19,9 @@ import {VolumeRow, volumeIconName} from './volumeRow.js';
 
 const MIXER_APP_ID = 'io.github.djshiye.SoundMix.desktop';
 const SOUND_SETTINGS_APP_ID = 'gnome-sound-panel.desktop';
+// Control panel for the RME Babyface: it switches that between headphones and
+// speakers. Offered only to people who have it installed.
+const AUDIUS_APP_ID = 'io.github.djshiye.Audius.desktop';
 const SCROLL_STEP = 0.05;
 
 function subtitleFor(app) {
@@ -227,6 +230,8 @@ export class SoundMixIndicator extends PanelMenu.Button {
             style_class: 'soundmix-footer',
         });
 
+        this._footer = item;
+
         const launcher = (label, appId) => {
             const button = new St.Button({
                 label,
@@ -242,6 +247,10 @@ export class SoundMixIndicator extends PanelMenu.Button {
 
         this._mixerButton = launcher(_('Open Mixer'), MIXER_APP_ID);
         this._soundSettingsButton = launcher(_('Sound Settings'), SOUND_SETTINGS_APP_ID);
+        // The app's own name: not translated.
+        this._audiusButton = launcher('Audius', AUDIUS_APP_ID);
+        // Translators: screen-reader text for a button. "%s" is an app's name.
+        this._audiusButton.accessible_name = _('Open %s').replace('%s', 'Audius');
 
         const prefsButton = this._prefsButton = new St.Button({
             style_class: 'icon-button flat soundmix-prefs',
@@ -256,6 +265,7 @@ export class SoundMixIndicator extends PanelMenu.Button {
 
         item.add_child(this._mixerButton);
         item.add_child(this._soundSettingsButton);
+        item.add_child(this._audiusButton);
         item.add_child(new St.Widget({x_expand: true}));
         item.add_child(prefsButton);
         return item;
@@ -433,6 +443,13 @@ export class SoundMixIndicator extends PanelMenu.Button {
             this._mixerButton.visible = appSystem.lookup_app(MIXER_APP_ID) !== null;
             this._soundSettingsButton.visible =
                 appSystem.lookup_app(SOUND_SETTINGS_APP_ID) !== null;
+            const hasAudius = appSystem.lookup_app(AUDIUS_APP_ID) !== null;
+            this._audiusButton.visible = hasAudius;
+            // A third button only fits in full if all of them are a bit narrower.
+            if (hasAudius)
+                this._footer.add_style_class_name('soundmix-footer-full');
+            else
+                this._footer.remove_style_class_name('soundmix-footer-full');
             this._syncApps(true);
             this._listAdjustment.value = 0;
         } else {
