@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The line under the output volume that says where the sound goes, and opens
-// into a list of the other places it can go.
+// into a list of the places it can go.
 
 import Gio from 'gi://Gio';
 import GObject from 'gi://GObject';
@@ -35,6 +35,8 @@ export class DevicePicker extends PopupMenu.PopupSubMenuMenuItem {
         this.add_style_class_name('soundmix-devices');
         this.visible = false;
         this._items = new Map(); // device id → DeviceItem
+        this._current = '';
+        this.menu.connect('open-state-changed', () => this._syncLabel());
     }
 
     /** @param {import('./backend.js').DeviceInfo[]} devices none hides the picker */
@@ -65,8 +67,8 @@ export class DevicePicker extends PopupMenu.PopupSubMenuMenuItem {
 
         // None is active for a moment when the one in use is unplugged.
         const active = devices.find(device => device.active);
-        const name = active?.name ?? _('Choose an output');
-        this.label.text = name;
+        const name = this._current = active?.name ?? _('Choose an output');
+        this._syncLabel();
         this.icon.gicon = active?.gicon ?? FALLBACK_ICON;
         // Translators: screen-reader text, e.g. "Sound output: Headphones".
         this.accessible_name = _('Sound output: %s').replace('%s', () => name);
@@ -74,6 +76,12 @@ export class DevicePicker extends PopupMenu.PopupSubMenuMenuItem {
         this.visible = devices.length > 0;
         if (!this.visible)
             this.menu.close(false);
+    }
+
+    // The open list has the current output in it, with a check mark, so the line
+    // above it does not name it a second time.
+    _syncLabel() {
+        this.label.text = this.menu.isOpen ? _('Sound output') : this._current;
     }
 
     _choose(id) {

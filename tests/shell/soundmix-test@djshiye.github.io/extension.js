@@ -967,6 +967,7 @@ async function testDevicePicker(t) {
     await t.click();
     t.check('a click opens the list', picker().menu.isOpen);
     t.check('with a check mark at the output in use', checked(), ['Speakers']);
+    t.check('which the line above the list does not name again', picker().label.text, 'Sound output');
     await t.screenshot('popup-outputs');
     await t.moveTo(item('HDMI'));
     await t.click();
