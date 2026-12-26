@@ -301,6 +301,22 @@ class Driver {
         });
     }
 
+    /** Tells the stand-in engine to do something of its own accord. */
+    mockControl(method, parameters) {
+        return new Promise(resolve => {
+            Gio.DBus.session.call(BUS_NAME, '/io/github/djshiye/SoundMix',
+                'io.github.djshiye.SoundMix.MockControl', method, parameters, null,
+                Gio.DBusCallFlags.NO_AUTO_START, 2000, null, (connection, result) => {
+                    try {
+                        connection.call_finish(result);
+                    } catch (e) {
+                        this.lines.push(`# ${method} failed: ${e.message}`);
+                    }
+                    resolve();
+                });
+        });
+    }
+
     async screenshot(name) {
         const directory = GLib.getenv('SOUNDMIX_TEST_SHOTS');
         if (!directory)
@@ -848,8 +864,48 @@ async function testRaces(t) {
     await t.closePopup();
 }
 
+// The engine can be up before there is any output device (right after login),
+// and the output can go away while the popup is open.
+async function testNoOutput(t) {
+    await t.startEngine('--no-output');
+    t.check('no output yet: the engine is used all the same', t.mixer.engineState, 'connected');
+    await t.openPopup();
+    t.check('no output yet: the apps are there', t.indicator._rows.size, 4);
+    t.check('no output yet: the output row is the shell mixer\'s, not the engine\'s',
+        t.indicator._outputRow._subtitleLabel.text !== 'Headphones');
+    await t.screenshot('popup-no-output');
+    await t.mockControl('PlugOutput', new GLib.Variant('(b)', [true]));
+    t.check('an output that is plugged in shows up',
+        await until(() => t.indicator._outputRow._subtitleLabel.text === 'Headphones', 2000));
+    await t.mockControl('PlugOutput', new GLib.Variant('(b)', [false]));
+    t.check('an output that is unplugged does not stay on screen',
+        await until(() => t.indicator._outputRow._subtitleLabel.text !== 'Headphones', 2000));
+    await t.closePopup();
+}
+
+// When the app that has the keyboard stops, the keyboard moves to its
+// neighbour instead of getting lost.
+async function testFocusAfterAppEnds(t) {
+    await t.startEngine();
+    await t.move(640, 700);
+    t.indicator.menu.open();
+    await sleep(600);
+    // Output, Calls, Rhythmbox, Web, Celluloid.
+    await t.keys('Down', 'Down', 'Down');
+    t.check('Rhythmbox has the keyboard', global.stage.key_focus?._name, 'Rhythmbox');
+    await t.mockControl('EndStream', new GLib.Variant('(u)', [42]));
+    await until(() => t.indicator._rows.size === 3, 2000);
+    await sleep(200);
+    t.check('after it ends, the app that took its place has it',
+        global.stage.key_focus?._name, 'Web');
+    await t.keys(t.lessKey);
+    t.check('and keys work on it at once', t.actual('Web'), [67, false]);
+    await t.closePopup();
+}
+
 const SUITES = [testPointer, testKeyboard, testTopBarIcon, testEngineStates, testLongList,
-    testAccessibility, testWithoutEngine, testMicrophoneIcon, testSettings, testLifecycle, testRaces];
+    testAccessibility, testWithoutEngine, testMicrophoneIcon, testSettings, testLifecycle, testRaces,
+    testNoOutput, testFocusAfterAppEnds];
 
 // Disabling the extension under test makes the shell restart every extension
 // loaded after it, this one included. The checks must still run only once.

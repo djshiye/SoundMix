@@ -107,6 +107,7 @@ export class VolumeRow extends PopupMenu.PopupBaseMenuItem {
             this._dragging = false;
             // Updates that came in during the drag left the knob alone.
             this._showVolume();
+            this._sync();
         });
         track.add_child(this._slider);
 
@@ -218,6 +219,8 @@ export class VolumeRow extends PopupMenu.PopupBaseMenuItem {
         if (muted === this._muted)
             return;
         this._muted = muted;
+        if (muted && this._meter.visible)
+            this.setPeak(0);
         this._sync();
     }
 
@@ -285,21 +288,27 @@ export class VolumeRow extends PopupMenu.PopupBaseMenuItem {
         this.emit('volume-changed', this._volume);
     }
 
+    _format(template, ...args) {
+        let index = 0;
+        return template.replace(/%s/g, () => args[index++] ?? '');
+    }
+
     _sync() {
-        const percent = formatPercent(this._volume);
+        const shown = this._dragging ? this._slider.value : this._volume;
+        const percent = formatPercent(shown);
         this._percentLabel.text = percent;
-        this._muteIcon.icon_name = volumeIconName(this._volume, this._muted);
+        this._muteIcon.icon_name = volumeIconName(shown, this._muted);
 
         this._slider.opacity = this._muted ? OPACITY_DIMMED : OPACITY_FULL;
         this._percentLabel.opacity = this._muted ? OPACITY_DIMMED : OPACITY_SECONDARY;
 
         // Translators: screen-reader text for a mute button, e.g. "Mute Firefox".
-        this._muteButton.accessible_name = (this._muted ? _('Unmute %s') : _('Mute %s'))
-            .replace('%s', this._name);
+        this._muteButton.accessible_name = this._format(
+            this._muted ? _('Unmute %s') : _('Mute %s'), this._name);
         this._slider.accessible_name = this._name;
         // Translators: screen-reader text for a row, e.g. "Firefox, 72%, muted".
         this.accessible_name = this._muted
-            ? _('%s, %s, muted').replace('%s', this._name).replace('%s', percent)
-            : _('%s, %s').replace('%s', this._name).replace('%s', percent);
+            ? this._format(_('%s, %s, muted'), this._name, percent)
+            : this._format(_('%s, %s'), this._name, percent);
     }
 }

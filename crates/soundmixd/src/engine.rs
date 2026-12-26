@@ -58,6 +58,9 @@ const METER_FRAGMENT_BYTES: u32 = 16;
 /// Rounded up, so the ceiling is never exceeded.
 const LEVELS_INTERVAL: Duration =
     Duration::from_micros(1_000_000_u64.div_ceil(LEVELS_PER_SECOND as u64));
+/// Consecutive silent flushes (no packets received) before a non-zero meter
+/// decays to zero. Prevents suspended output monitors from freezing on screen.
+const STALE_METER_FLUSHES: u8 = 8;
 const RECONNECT_MIN: Duration = Duration::from_millis(250);
 const RECONNECT_MAX: Duration = Duration::from_secs(5);
 
@@ -145,6 +148,7 @@ struct Tracked {
 #[derive(Debug)]
 struct Sink {
     info: OutputInfo,
+    raw_name: CString,
     raw: Vec<u32>,
     monitor_source: Option<u32>,
 }
@@ -202,6 +206,8 @@ pub struct Engine {
     /// What the last `MeterStreams` event said, so only changes are reported.
     published_meters: Vec<u32>,
     last_levels: HashMap<u32, f64>,
+    /// Consecutive flushes with no new peak packet per open meter.
+    stale_flushes: HashMap<u32, u8>,
     levels_due: Option<Instant>,
     last_levels_at: Instant,
 }
@@ -239,6 +245,7 @@ impl Engine {
             meters: HashMap::new(),
             published_meters: Vec::new(),
             last_levels: HashMap::new(),
+            stale_flushes: HashMap::new(),
             levels_due: None,
             last_levels_at: Instant::now(),
         }
@@ -340,6 +347,7 @@ impl Engine {
         if let Err(error) = self.resync(&conn).await {
             return SessionEnd::Lost(error);
         }
+        self.online = true;
         tracing::info!(
             streams = self.streams.len(),
             outputs = self.sinks.len(),
@@ -414,6 +422,7 @@ impl Engine {
         self.meters.clear();
         self.publish_meters().await;
         self.last_levels.clear();
+        self.stale_flushes.clear();
         self.levels_due = None;
         self.default_sink = None;
         self.backend = "";
@@ -582,14 +591,19 @@ impl Engine {
     }
 
     async fn set_default_output(&self, conn: &Conn, name: CString) -> Result<(), ConnError> {
-        // Only names we handed out ourselves are accepted.
-        let known = name
+        // Only names we handed out ourselves are accepted; forward the server's
+        // exact raw sink name.
+        let raw_name = name
             .to_str()
-            .is_ok_and(|n| self.sinks.values().any(|s| s.info.name == n));
-        if !known {
-            return Err(ConnError::Server(PulseError::NoEntity));
-        }
-        conn.ack(Command::SetDefaultSink(name)).await
+            .ok()
+            .and_then(|n| {
+                self.sinks
+                    .values()
+                    .find(|s| s.info.name == n)
+                    .map(|s| s.raw_name.clone())
+            })
+            .ok_or(ConnError::Server(PulseError::NoEntity))?;
+        conn.ack(Command::SetDefaultSink(raw_name)).await
     }
 
     // ---- server events --------------------------------------------------
@@ -606,6 +620,7 @@ impl Engine {
                     .collect();
                 for id in closed {
                     self.meters.remove(&id);
+                    self.stale_flushes.remove(&id);
                     self.let_level_fall(id);
                 }
                 conn.forget_peaks(channel);
@@ -694,6 +709,10 @@ impl Engine {
     }
 
     async fn store_stream(&mut self, input: &SinkInputInfo) {
+        // Reserve id 0 (`id_of(u32::MAX)`) exclusively for the default output.
+        if input.index == u32::MAX {
+            return;
+        }
         // Short notification sounds are not something to mix.
         if prop(&input.props, Prop::MediaRole) == "event" {
             self.remove_stream(input.index).await;
@@ -786,6 +805,7 @@ impl Engine {
             sink.index,
             Sink {
                 info,
+                raw_name: sink.name.clone(),
                 raw,
                 monitor_source: sink.monitor_source_index,
             },
@@ -872,10 +892,12 @@ impl Engine {
                 // The stream may already be gone on the server: that is fine.
                 optional(conn.ack(Command::DeleteRecordStream(meter.channel)).await)?;
             }
+            self.stale_flushes.remove(&id);
             self.let_level_fall(id);
         }
         if !self.metering {
             self.last_levels.clear();
+            self.stale_flushes.clear();
             self.levels_due = None;
         }
 
@@ -940,11 +962,22 @@ impl Engine {
         self.last_levels_at = Instant::now();
         let peaks = conn.take_peaks();
 
-        let mut levels: Vec<(u32, f64)> = self
-            .meters
-            .iter()
-            .filter_map(|(&id, meter)| peaks.get(&meter.channel).map(|&peak| (id, f64::from(peak))))
-            .collect();
+        let mut levels: Vec<(u32, f64)> = Vec::new();
+        for (&id, meter) in &self.meters {
+            if let Some(&peak) = peaks.get(&meter.channel) {
+                self.stale_flushes.remove(&id);
+                levels.push((id, f64::from(peak)));
+            } else if self.last_levels.get(&id).is_some_and(|&level| level > 0.0) {
+                // An open meter that stops sending packets (e.g. an output
+                // monitor whose sink auto-suspended) falls back to zero after
+                // a brief grace window instead of freezing at its last peak.
+                let missed = self.stale_flushes.entry(id).or_insert(0);
+                *missed = missed.saturating_add(1);
+                if *missed >= STALE_METER_FLUSHES {
+                    levels.push((id, 0.0));
+                }
+            }
+        }
         // Meters that closed since the last flush drop to zero once.
         levels.extend(
             self.last_levels
@@ -955,19 +988,44 @@ impl Engine {
         levels.retain(|(id, level)| {
             *level > 0.0 || self.last_levels.get(id).is_some_and(|&l| l > 0.0)
         });
-        self.last_levels
+        self.stale_flushes
             .retain(|id, _| self.meters.contains_key(id));
-        for &(id, level) in &levels {
-            if self.meters.contains_key(&id) {
-                self.last_levels.insert(id, level);
+
+        if levels.is_empty() {
+            self.last_levels
+                .retain(|id, _| self.meters.contains_key(id));
+        } else {
+            levels.sort_unstable_by_key(|&(id, _)| id);
+            // Only advance `last_levels` once the frame is queued; if the
+            // D-Bus side is momentarily busy, keep old levels so a drop to
+            // zero is retried on the next tick rather than lost.
+            match self.events.try_send(Event::Levels(levels.clone())) {
+                Ok(()) => {
+                    self.last_levels
+                        .retain(|id, _| self.meters.contains_key(id));
+                    for &(id, level) in &levels {
+                        if self.meters.contains_key(&id) {
+                            self.last_levels.insert(id, level);
+                            if level == 0.0 {
+                                self.stale_flushes.remove(&id);
+                            }
+                        }
+                    }
+                }
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    self.levels_due = Some(self.last_levels_at + LEVELS_INTERVAL);
+                    return;
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => return,
             }
         }
-        if levels.is_empty() {
-            return;
+
+        // While any open meter still holds a non-zero level, keep ticking so
+        // it can decay cleanly if the server suspends it without packets.
+        if self.metering && self.last_levels.values().any(|&level| level > 0.0) {
+            self.levels_due
+                .get_or_insert(self.last_levels_at + LEVELS_INTERVAL);
         }
-        levels.sort_unstable_by_key(|&(id, _)| id);
-        // Meters are best effort: if the D-Bus side is busy, skip a frame.
-        let _ = self.events.try_send(Event::Levels(levels));
     }
 }
 

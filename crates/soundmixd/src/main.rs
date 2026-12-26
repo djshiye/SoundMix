@@ -96,26 +96,46 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         "serving on the session bus"
     );
 
-    let engine = tokio::spawn(engine::Engine::new(cmd_rx, event_tx).run());
-    let pump = tokio::spawn(dbus::pump_events(connection.clone(), event_rx));
+    let mut engine = tokio::spawn(engine::Engine::new(cmd_rx, event_tx).run());
+    let mut pump = tokio::spawn(dbus::pump_events(connection.clone(), event_rx));
     let mut reaper = tokio::spawn(dbus::reap_watchers(connection.clone(), watchers, cmd_tx));
 
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    tokio::select! {
-        _ = terminate.recv() => tracing::info!("terminated"),
-        _ = interrupt.recv() => tracing::info!("interrupted"),
-        ended = engine => tracing::warn!(?ended, "the engine stopped"),
-        ended = pump => tracing::warn!(?ended, "the session bus went away"),
+    let failure: Option<String> = tokio::select! {
+        _ = terminate.recv() => {
+            tracing::info!("terminated");
+            None
+        }
+        _ = interrupt.recv() => {
+            tracing::info!("interrupted");
+            None
+        }
+        ended = &mut engine => {
+            tracing::warn!(?ended, "the engine stopped");
+            Some(format!("the engine stopped unexpectedly: {ended:?}"))
+        }
+        ended = &mut pump => {
+            tracing::warn!(?ended, "the session bus went away");
+            ended.err().map(|e| format!("the event pump panicked: {e}"))
+        }
         // The reaper listens to the bus all the time, so it is the one that
         // notices a bus that closed while nothing was being sent. Without
         // this the engine would outlive its session.
-        ended = &mut reaper => tracing::warn!(?ended, "the session bus went away"),
-    }
+        ended = &mut reaper => {
+            tracing::warn!(?ended, "the session bus went away");
+            ended.err().map(|e| format!("the watcher reaper panicked: {e}"))
+        }
+    };
+    engine.abort();
+    pump.abort();
     reaper.abort();
     // The bus may already be gone, and then there is nothing left to close.
     if let Err(error) = connection.close().await {
         tracing::debug!(%error, "closing the bus connection");
+    }
+    if let Some(reason) = failure {
+        return Err(reason.into());
     }
     Ok(())
 }

@@ -87,7 +87,8 @@ pub fn stream_from_record(record: &Record) -> Option<Stream> {
     let app_name = text(record, "app_name");
     let app_key = Some(text(record, "app_key"))
         .filter(|key| !key.is_empty())
-        .unwrap_or_else(|| app_name.to_lowercase());
+        .or_else(|| (!app_name.is_empty()).then(|| app_name.to_lowercase()))
+        .unwrap_or_else(|| format!("stream-{id}"));
     Some(Stream {
         id,
         app_key,
@@ -363,25 +364,40 @@ impl<F: Fn(Update) + Send + Clone + 'static> Client<F> {
     async fn follow_signals(&self) -> zbus::Result<()> {
         let mut signals = self.proxy.receive_all_signals().await?;
         while let Some(message) = signals.next().await {
-            let mut apps_changed = self.apply_signal(&message);
+            let (mut apps_changed, mut outputs_changed) = self.apply_signal(&message);
             for _ in 1..MAX_BATCH {
                 match future::poll_once(signals.next()).await {
-                    Some(Some(message)) => apps_changed |= self.apply_signal(&message),
+                    Some(Some(message)) => {
+                        let (apps, outputs) = self.apply_signal(&message);
+                        apps_changed |= apps;
+                        outputs_changed |= outputs;
+                    }
                     Some(None) | None => break,
                 }
             }
             if apps_changed {
                 self.publish_apps();
             }
+            if outputs_changed {
+                let output = match self
+                    .proxy
+                    .call_with_flags::<_, _, Record>("GetOutput", MethodFlags::NO_AUTO_START, &())
+                    .await
+                {
+                    Ok(Some(record)) => output_to_json(&record),
+                    Ok(None) | Err(_) => String::new(),
+                };
+                (self.notify)(Update::Output(output));
+            }
         }
         Ok(())
     }
 
-    /// Applies one signal. Returns whether the app list changed.
-    fn apply_signal(&self, message: &zbus::Message) -> bool {
+    /// Applies one signal. Returns `(apps_changed, outputs_changed)`.
+    fn apply_signal(&self, message: &zbus::Message) -> (bool, bool) {
         let header = message.header();
         let Some(member) = header.member() else {
-            return false;
+            return (false, false);
         };
         let body = message.body();
         match member.as_str() {
@@ -390,13 +406,13 @@ impl<F: Fn(Update) + Send + Clone + 'static> Client<F> {
                     && let Some(stream) = stream_from_record(&record)
                 {
                     self.shared().apply(Change::Upsert(stream));
-                    return true;
+                    return (true, false);
                 }
             }
             "StreamRemoved" => {
                 if let Ok((id,)) = body.deserialize::<(u32,)>() {
                     self.shared().apply(Change::Remove(id));
-                    return true;
+                    return (true, false);
                 }
             }
             "OutputChanged" => {
@@ -404,13 +420,14 @@ impl<F: Fn(Update) + Send + Clone + 'static> Client<F> {
                     (self.notify)(Update::Output(output_to_json(&record)));
                 }
             }
+            "OutputsChanged" => return (false, true),
             "Levels" => {
                 if let Ok((peaks,)) = body.deserialize::<(Vec<(u32, f64)>,)>() {
                     let mut shared = self.shared();
                     // Levels that come after the window stopped asking are
                     // old news, and would linger once it asks again.
                     if !shared.want_levels {
-                        return false;
+                        return (false, false);
                     }
                     let shared = &mut *shared;
                     let streams = &shared.streams;
@@ -421,7 +438,7 @@ impl<F: Fn(Update) + Send + Clone + 'static> Client<F> {
             }
             _ => {}
         }
-        false
+        (false, false)
     }
 
     /// Re-syncs whenever the engine appears and clears when it leaves.
@@ -590,7 +607,7 @@ mod tests {
             stream,
             Some(Stream {
                 id: 1,
-                app_key: String::new(),
+                app_key: "stream-1".to_owned(),
                 app_name: String::new(),
                 icon_name: String::new(),
                 title: String::new(),

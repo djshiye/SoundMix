@@ -863,6 +863,26 @@ async fn a_meter_that_dies_does_not_freeze_at_its_last_level() {
     assert_eq!(rig.next().await, Event::Levels(vec![(4, 0.0)]));
 }
 
+#[tokio::test]
+async fn a_suspended_meter_decays_to_zero_without_packets() {
+    let mut rig = Rig::with_firefox().await;
+    rig.metering(true).await;
+    rig.meters_are(&[(None, 100), (Some(3), 100)]).await;
+    let output = rig.server.meter_on(None, 100).unwrap();
+
+    // Simulate a burst on the output meter followed by sink auto-suspend
+    // (no further packets arrive, even though the meter stream stays open).
+    rig.server.peak(output, &[0.45]);
+    assert!(
+        matches!(rig.next().await, Event::Levels(l) if l.len() == 1 && l[0].0 == 0 && l[0].1 > 0.4)
+    );
+
+    // After the brief stale-meter grace window, the engine reports 0.0 once.
+    assert_eq!(rig.next().await, Event::Levels(vec![(0, 0.0)]));
+    // And once at zero, it stops emitting idle frames.
+    assert_eq!(rig.collect(Duration::from_millis(120)).await, Vec::new());
+}
+
 // ---- losing the server --------------------------------------------------
 
 #[tokio::test]

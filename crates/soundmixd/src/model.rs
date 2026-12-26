@@ -89,7 +89,8 @@ pub fn scale_raw(raw: &[u32], target: f64) -> Vec<u32> {
     }
     raw.iter()
         .map(|&ch| {
-            let scaled = u64::from(ch) * u64::from(target_raw) / u64::from(max);
+            let scaled =
+                (u64::from(ch) * u64::from(target_raw) + u64::from(max) / 2) / u64::from(max);
             u32::try_from(scaled).unwrap_or(u32::MAX)
         })
         .collect()
@@ -103,17 +104,30 @@ fn to_raw(volume: f64) -> u32 {
     raw
 }
 
-/// Removes control characters and caps the length of text that came from
-/// another process before it is forwarded to clients.
+/// Truncates `text` to at most `max_bytes` UTF-8 bytes on a character boundary.
+fn truncate_bytes(text: &str, max_bytes: usize) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        if out.len() + ch.len_utf8() > max_bytes {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Removes control characters and caps the UTF-8 byte length of text that came
+/// from another process before it is forwarded to clients.
 #[must_use]
 pub fn clean_text(input: &str) -> String {
-    input
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_TEXT_LEN)
-        .collect::<String>()
-        .trim()
-        .to_owned()
+    let mut out = String::new();
+    for ch in input.chars().filter(|c| !c.is_control()) {
+        if out.len() + ch.len_utf8() > MAX_TEXT_LEN {
+            break;
+        }
+        out.push(ch);
+    }
+    out.trim().to_owned()
 }
 
 /// Raw identity hints a stream carries about its application.
@@ -180,7 +194,14 @@ pub fn resolve_identity(hints: &AppHints, entry: Option<&DesktopMatch>, index: u
     let app_key = if key_source.is_empty() {
         format!("stream-{index}")
     } else {
-        key_source.to_lowercase()
+        // Lowercasing certain Unicode characters (e.g. 'İ') can expand byte
+        // length, so re-enforce the D-Bus byte limit after lowercasing.
+        let lowered = truncate_bytes(&key_source.to_lowercase(), MAX_TEXT_LEN);
+        if lowered.is_empty() {
+            format!("stream-{index}")
+        } else {
+            lowered
+        }
     };
 
     AppIdentity {
@@ -333,5 +354,27 @@ mod tests {
         assert_eq!(id.app_name, "Unknown app");
         assert_eq!(id.icon_name, FALLBACK_ICON);
         assert_eq!(id.app_id, "");
+    }
+
+    #[test]
+    fn clean_text_and_app_key_never_exceed_byte_limit() {
+        // Multi-byte CJK text (3 bytes per char): 100 chars = 300 bytes > 256.
+        let cjk = "音".repeat(100);
+        let cleaned = clean_text(&cjk);
+        assert!(cleaned.len() <= MAX_TEXT_LEN);
+        assert_ne!(cleaned, "");
+
+        // Turkish dotted capital 'İ' (2 bytes) lowercases to 'i' + combining dot (3 bytes).
+        let dotted = "İ".repeat(128);
+        let id = resolve_identity(&hints("", &clean_text(&dotted), "", ""), None, 1);
+        assert!(id.app_key.len() <= MAX_TEXT_LEN);
+        assert_ne!(id.app_key, "");
+    }
+
+    #[test]
+    fn scale_rounds_to_nearest_without_drift() {
+        // Quieter channel at 1/65536 scaled to 90% rounds back to 1 instead of truncating to 0.
+        let scaled = scale_raw(&[RAW_NORM, 1], 0.9);
+        assert_eq!(scaled[1], 1);
     }
 }

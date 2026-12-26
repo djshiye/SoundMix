@@ -48,6 +48,8 @@ def _members(blob):
         head = blob[pos:pos + 60]
         name = head[:16].decode().strip().rstrip("/")
         size = int(head[48:58].decode().strip())
+        if size < 0 or pos + 60 + size > len(blob):
+            raise SystemExit("truncated or malformed .deb (ar) file")
         out.append((name, blob[pos + 60:pos + 60 + size]))
         pos += 60 + size + (size & 1)
     return out

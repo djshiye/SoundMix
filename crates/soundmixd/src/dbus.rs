@@ -13,7 +13,7 @@ use std::{
 };
 
 use futures_util::StreamExt;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 use zbus::{Connection, Variant, fdo, interface, message::Header, object_server::SignalEmitter};
 
 use crate::{
@@ -58,7 +58,7 @@ fn engine_gone() -> Error {
     Error::Unavailable("the mixer engine is shutting down".to_owned())
 }
 
-type Watchers = Arc<Mutex<HashSet<String>>>;
+type Watchers = Arc<AsyncMutex<HashSet<String>>>;
 /// The engine's latest `MeterStreams` list. Kept on this side so that reading
 /// the property never has to wait for the engine.
 type MeterStreams = Arc<Mutex<Vec<u32>>>;
@@ -219,24 +219,26 @@ impl Mixer {
             .sender()
             .ok_or_else(|| Error::InvalidArgs("the call has no sender".to_owned()))?
             .to_string();
-        let watching = {
-            let mut watchers = lock(&self.watchers);
-            if enable {
-                if watchers.len() >= MAX_WATCHERS && !watchers.contains(&sender) {
-                    return Err(Error::Failed(
-                        "too many clients are watching levels".to_owned(),
-                    ));
-                }
-                watchers.insert(sender);
-            } else {
-                watchers.remove(&sender);
+        let mut watchers = self.watchers.lock().await;
+        let was_watching = !watchers.is_empty();
+        if enable {
+            if watchers.len() >= MAX_WATCHERS && !watchers.contains(&sender) {
+                return Err(Error::Failed(
+                    "too many clients are watching levels".to_owned(),
+                ));
             }
-            !watchers.is_empty()
-        };
-        self.cmds
-            .send(Cmd::SetMetering(watching))
-            .await
-            .map_err(|_| engine_gone())
+            watchers.insert(sender);
+        } else {
+            watchers.remove(&sender);
+        }
+        let watching = !watchers.is_empty();
+        if watching != was_watching {
+            self.cmds
+                .send(Cmd::SetMetering(watching))
+                .await
+                .map_err(|_| engine_gone())?;
+        }
+        Ok(())
     }
 
     /// Version of this interface. Additions keep the number; anything
@@ -385,11 +387,11 @@ pub async fn reap_watchers(
         if args.new_owner().is_some() {
             continue;
         }
-        let now_empty = {
-            let mut watchers = lock(&watchers);
-            watchers.remove(args.name().as_str()) && watchers.is_empty()
-        };
-        if now_empty && cmds.send(Cmd::SetMetering(false)).await.is_err() {
+        let mut watchers = watchers.lock().await;
+        if watchers.remove(args.name().as_str())
+            && watchers.is_empty()
+            && cmds.send(Cmd::SetMetering(false)).await.is_err()
+        {
             break;
         }
     }

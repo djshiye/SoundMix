@@ -91,7 +91,14 @@ export class LevelTracker {
      */
     update(pairs) {
         const seen = new Set();
-        for (const [id, peak] of pairs) {
+        if (!Array.isArray(pairs))
+            return seen;
+        const limit = Math.min(pairs.length, 513);
+        for (let i = 0; i < limit; i++) {
+            const pair = pairs[i];
+            if (!Array.isArray(pair) || pair.length < 2)
+                continue;
+            const [id, peak] = pair;
             if (!Number.isInteger(id) || !Number.isFinite(peak))
                 continue;
             this._peaks.set(id, Math.min(Math.max(peak, 0), 1));

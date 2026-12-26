@@ -25,6 +25,8 @@ Item {
     readonly property real _fraction: maximum > 0 ? Math.min(Math.max(value / maximum, 0), 1) : 0
 
     function _valueAt(y) {
+        if (_travel <= 0)
+            return value;
         const fraction = 1 - (y - handle.height / 2 - track.y) / _travel;
         return Math.min(Math.max(fraction, 0), 1) * maximum;
     }
@@ -37,7 +39,9 @@ Item {
         color: fader.theme.track
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        x: fader.meterVisible ? (fader.width - width - 14) / 2 : (fader.width - width) / 2
+        x: fader.meterVisible
+            ? (fader.width - width + (fader.LayoutMirroring.enabled ? 14 : -14)) / 2
+            : (fader.width - width) / 2
         Behavior on x { NumberAnimation { duration: fader.theme.smooth; easing.type: Easing.OutCubic } }
 
         // Filled part
@@ -47,7 +51,7 @@ Item {
             anchors.bottom: parent.bottom
             height: handle.height / 2 + fader._fraction * fader._travel
             color: fader.muted ? fader.theme.mutedFill
-                 : fader.value > 1.001 ? fader.theme.danger : fader.theme.accent
+                 : fader.value > 1.001 ? fader.theme.overdrive : fader.theme.accent
             Behavior on color { ColorAnimation { duration: fader.theme.quick } }
         }
 
@@ -168,8 +172,11 @@ Item {
         onDoubleClicked: fader.resetRequested()
         onWheel: wheel => {
             const steps = wheel.angleDelta.y / 120;
-            if (steps !== 0)
-                fader.moved(Math.min(Math.max(fader.value + steps * 0.02, 0), fader.maximum));
+            if (steps === 0) {
+                wheel.accepted = false;
+                return;
+            }
+            fader.moved(Math.min(Math.max(fader.value + steps * 0.02, 0), fader.maximum));
         }
     }
 }

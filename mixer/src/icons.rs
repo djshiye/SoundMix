@@ -53,10 +53,23 @@ impl IconFinder {
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute()),
         );
+        // Flatpak and Snap exports, in case the launcher environment lacks them.
+        if let Some(home) = &home {
+            data.push(home.join(".local/share/flatpak/exports/share"));
+        }
+        data.push(PathBuf::from("/var/lib/flatpak/exports/share"));
+        data.push(PathBuf::from("/var/lib/snapd/desktop"));
+
+        let mut dedup_data = Vec::new();
+        for dir in data {
+            if !dedup_data.contains(&dir) {
+                dedup_data.push(dir);
+            }
+        }
 
         let mut roots: Vec<PathBuf> = home.iter().map(|home| home.join(".icons")).collect();
-        roots.extend(data.iter().map(|dir| dir.join("icons")));
-        let pixmaps = data.iter().map(|dir| dir.join("pixmaps")).collect();
+        roots.extend(dedup_data.iter().map(|dir| dir.join("icons")));
+        let pixmaps = dedup_data.iter().map(|dir| dir.join("pixmaps")).collect();
         Self::new(roots, pixmaps, size)
     }
 
@@ -139,6 +152,7 @@ impl IconFinder {
     }
 
     fn search(&self, name: &str) -> Option<PathBuf> {
+        let mut fallback: Option<(Rank, PathBuf)> = None;
         for theme in &self.themes {
             // min_by_key keeps the first of equals, so an earlier folder wins.
             let best = self
@@ -146,8 +160,16 @@ impl IconFinder {
                 .iter()
                 .flat_map(|root| candidates(&root.join(theme), name))
                 .min_by_key(|(rank, _)| rank.order(self.size));
-            if let Some((_, path)) = best.filter(|(rank, _)| rank.fits(self.size)) {
-                return Some(path);
+            if let Some((rank, path)) = best {
+                if rank.fits(self.size) {
+                    return Some(path);
+                }
+                if fallback
+                    .as_ref()
+                    .is_none_or(|(prev, _)| rank.order(self.size) < prev.order(self.size))
+                {
+                    fallback = Some((rank, path));
+                }
             }
         }
         self.pixmaps
@@ -158,6 +180,7 @@ impl IconFinder {
                     .map(move |ext| dir.join(format!("{name}.{ext}")))
             })
             .find(|path| path.is_file())
+            .or_else(|| fallback.map(|(_, path)| path))
     }
 }
 
@@ -390,6 +413,14 @@ mod tests {
         tree.file("icons/Small/16x16/apps/app.png", "png");
         let proper = tree.file("icons/hicolor/scalable/apps/app.svg", "<svg/>");
         assert_eq!(tree.finder("Small").find("app"), Some(proper));
+    }
+
+    #[test]
+    fn a_small_bitmap_is_used_when_nothing_larger_exists() {
+        let tree = Tree::new("small-fallback");
+        tree.file("icons/hicolor/16x16/apps/app.png", "png");
+        let larger = tree.file("icons/hicolor/32x32/apps/app.png", "png");
+        assert_eq!(tree.finder("").find("app"), Some(larger));
     }
 
     #[test]
