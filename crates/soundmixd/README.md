@@ -133,7 +133,7 @@ daemon over D-Bus. It needs `pactl`, `paplay`, `busctl`, `dbus-monitor`, `gjs`
 and `python3`. With `--installed` it tests the installed systemd user service
 instead of a binary it starts itself.
 
-CI (`.github/workflows/ci.yml`) runs all of this on every change, and runs
+CI (`.github/workflows/ci.yml`) runs all of this on every change to the engine, and runs
 the `--installed` test on a GitHub runner with PipeWire and with PulseAudio,
 and on booted Fedora 45, Ubuntu 26.10 and Arch Linux, the releases that ship
 GNOME 51 (`scripts/distro-live-test.sh`).

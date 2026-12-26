@@ -85,7 +85,7 @@ Open them from the gear in the popup.
 ## Safe by design
 
 - **No root, no network.** The engine runs as you, talks only to your session's audio server and D-Bus, and never opens a network connection.
-- **Locked down.** It can read the list of installed apps (for names and icons) and nothing else on your disk. It cannot write files or start programs. Linux enforces this (Landlock and a system-call filter), not good intentions.
+- **Locked down.** On your disk it can read the folders that list your installed apps, Flatpak's included (for names and icons), the sound server's folder with its access key, and this computer's ID (both to connect), and nothing else. It cannot write files or start programs. Linux enforces this (Landlock and a system-call filter), not good intentions.
 - **Signed end to end.** Every package and every repository index is signed. Your package manager refuses anything else.
 - **Written in Rust**, with `unsafe` code forbidden in the engine and no C libraries in it.
 
@@ -105,7 +105,10 @@ Your volumes are kept by the audio server itself, so nothing is lost and nothing
 - **No icon in the top bar after installing.** Log out and back in once. Then check that it is on: `gnome-extensions enable soundmix@djshiye.github.io`.
 - **The popup says the engine stopped.** Press **Restart** in the popup. To see why it stopped: `journalctl --user -u soundmixd -b`.
 - **Level meters take a moment to start.** With PipeWire, which Fedora, Ubuntu and Arch use, they move at once. With PulseAudio the first movement can take about two seconds after the popup opens.
-- **Found a bug?** [Open an issue](https://github.com/djshiye/SoundMix/issues/new) and say which Linux and GNOME version you use.
+- **Found a bug?** [Report it with this short form](https://github.com/djshiye/SoundMix/issues/new?template=bug.yml).
+- **Found a security problem?** Please [report it privately](SECURITY.md).
+
+What changed in each version is in the [changelog](CHANGELOG.md).
 
 ## How it fits together
 

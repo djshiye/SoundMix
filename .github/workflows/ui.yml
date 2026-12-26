@@ -1,5 +1,5 @@
-# Checks the top-bar popup and the mixer window on every pull request that
-# touches them, and on main.
+# Checks the top-bar popup and the mixer window. checks.yml starts it on every
+# pull request that touches them, and on main.
 #
 #   lint    the extension's JavaScript against the GNOME Shell code style, the
 #           settings schema, and the test scripts
@@ -16,35 +16,8 @@
 name: UI
 
 on:
-  pull_request:
-    paths:
-      - "extension/**"
-      - "mixer/**"
-      - "tests/**"
-      - "tools/**"
-      - "data/dbus/**"
-      - "package.json"
-      - "package-lock.json"
-      - "eslint.config.js"
-      - "rust-toolchain.toml"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/ui.yml"
-  push:
-    branches: [main]
-    paths:
-      - "extension/**"
-      - "mixer/**"
-      - "tests/**"
-      - "tools/**"
-      - "data/dbus/**"
-      - "package.json"
-      - "package-lock.json"
-      - "eslint.config.js"
-      - "rust-toolchain.toml"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/ui.yml"
+  # From checks.yml, on every pull request and push to main that can affect this part.
+  workflow_call:
   workflow_dispatch:
 
 permissions:

@@ -38,6 +38,7 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      notes: ${{ steps.notes.outputs.notes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -67,6 +68,16 @@ jobs:
             test "${GITHUB_REF_NAME#v}" = "$ver" || { echo "tag $GITHUB_REF_NAME but Cargo.toml says $ver"; exit 1; }
           fi
           echo "version=$ver" >> "$GITHUB_OUTPUT"
+
+      - name: Release notes
+        id: notes
+        # What CHANGELOG.md says about this version. No entry, no release.
+        env:
+          VER: ${{ steps.version.outputs.version }}
+        run: |
+          notes="$(bash packaging/release-notes.sh "$VER")"
+          end="end-$(openssl rand -hex 16)"
+          printf 'notes<<%s\n%s\n%s\n' "$end" "$notes" "$end" >> "$GITHUB_OUTPUT"
 
   # The three packages (packages.yml), each installed on its own Linux first.
   packages:
@@ -155,6 +166,7 @@ jobs:
         # publishes the draft would start this one again.
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ needs.check.outputs.notes }}
         run: |
           TAG="v$VER"
           if on_tag="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha 2>/dev/null)"; then
@@ -167,5 +179,5 @@ jobs:
           packages=()
           for f in out/*; do [ "$f" = out/SHA256SUMS ] || packages+=("$f"); done
           gh release create "$TAG" "${packages[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "SoundMix $VER" --notes "How to install on Fedora, Ubuntu and Arch: https://github.com/djshiye/SoundMix#install. After that, your normal system update (dnf upgrade, apt upgrade or pacman -Syu) brings each new version."
+            --title "SoundMix $VER" --notes "$NOTES"
           gh release upload "$TAG" out/SHA256SUMS --repo "$GITHUB_REPOSITORY"

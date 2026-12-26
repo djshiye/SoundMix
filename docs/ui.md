@@ -146,7 +146,7 @@ Not covered yet: listening to a real screen reader's speech (the tests check the
 
 ## Privacy and safety
 
-SoundMix runs as you, never as root. It uses only your session's D-Bus, opens no network connections and reads no files besides its own settings. The interfaces treat everything the engine sends as untrusted: values are type-checked, clamped and size-limited before they are shown.
+SoundMix runs as you, never as root. It uses only your session's D-Bus, opens no network connections, and reads no files besides its own settings and the names and icons of your installed apps. The interfaces treat everything the engine sends as untrusted: values are type-checked, clamped and size-limited before they are shown.
 
 ## License
 

@@ -1,4 +1,5 @@
-# Checks the audio engine on every pull request that touches it, and on main.
+# Checks the audio engine. checks.yml starts it on every pull request that touches the
+# engine, and on main.
 #
 #   checks  formatting, lints (warnings are errors), the unit and state-machine
 #           tests, and the dependency policy in deny.toml (known vulnerabilities,
@@ -17,33 +18,8 @@
 name: Engine
 
 on:
-  pull_request:
-    paths:
-      - "crates/**"
-      - "data/**"
-      - "scripts/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "deny.toml"
-      - "rust-toolchain.toml"
-      - "packaging/soundmix-sign"
-      - "packaging/sign-test.sh"
-      - "packaging/sign-update-test.py"
-      - ".github/workflows/ci.yml"
-  push:
-    branches: [main]
-    paths:
-      - "crates/**"
-      - "data/**"
-      - "scripts/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "deny.toml"
-      - "rust-toolchain.toml"
-      - "packaging/soundmix-sign"
-      - "packaging/sign-test.sh"
-      - "packaging/sign-update-test.py"
-      - ".github/workflows/ci.yml"
+  # From checks.yml, on every pull request and push to main that can affect this part.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -61,10 +37,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # The dependency checker, fetched as a release binary and checked against this
-  # checksum before it runs (the same value its publisher prints next to the file).
-  CARGO_DENY_VERSION: 0.22.3
-  CARGO_DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
 
 jobs:
   checks:
@@ -109,13 +81,7 @@ jobs:
         # The test above compares them; this catches a contract regenerated but not committed.
         run: git diff --exit-code -- data/dbus
       - name: Dependency policy (vulnerabilities, licences, sources, no C)
-        run: |
-          dir="$(mktemp -d)"
-          file="cargo-deny-$CARGO_DENY_VERSION-x86_64-unknown-linux-musl.tar.gz"
-          curl -fsSLo "$dir/$file" "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/$file"
-          echo "$CARGO_DENY_SHA256  $dir/$file" | sha256sum -c -
-          tar -xzf "$dir/$file" -C "$dir" --strip-components=1 --no-same-owner
-          "$dir/cargo-deny" --locked check
+        run: bash scripts/dependency-policy.sh
 
   live:
     name: live (${{ matrix.server }})
