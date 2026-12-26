@@ -15,12 +15,14 @@ import {ensureActorVisibleInScrollView} from 'resource:///org/gnome/shell/misc/a
 import {EngineState, MAX_VOLUME} from './backend.js';
 import {addMiddleClickHandler, addScrollHandler, verticalBox} from './input.js';
 import {AppLookup} from './appLookup.js';
+import {DevicePicker} from './devicePicker.js';
 import {VolumeRow, volumeIconName} from './volumeRow.js';
 
 const MIXER_APP_ID = 'io.github.djshiye.SoundMix.desktop';
 const SOUND_SETTINGS_APP_ID = 'gnome-sound-panel.desktop';
 // Control panel for the RME Babyface: it switches that between headphones and
-// speakers. Offered only to people who have it installed.
+// speakers. People who have it installed get a button for it, and everybody
+// else gets SoundMix's own list of outputs.
 const AUDIUS_APP_ID = 'io.github.djshiye.Audius.desktop';
 const SCROLL_STEP = 0.05;
 
@@ -46,6 +48,7 @@ export class SoundMixIndicator extends PanelMenu.Button {
         this._mixer = mixer;
         this._settings = settings;
         this._rows = new Map(); // app key → VolumeRow
+        this._hasAudius = false;
         this._lookup = new AppLookup();
 
         this._gicon = Gio.icon_new_for_string(
@@ -67,6 +70,7 @@ export class SoundMixIndicator extends PanelMenu.Button {
             mixer.connect('levels',
                 (_m, peaks, outputPeak) => this._onLevels(peaks, outputPeak)),
             mixer.connect('output-changed', () => this._syncOutput()),
+            mixer.connect('devices-changed', () => this._syncDevices()),
             mixer.connect('engine-state-changed', () => this._syncEngineState()),
         ];
         this._settingsId = settings.connect('changed', () => this._syncAll());
@@ -107,6 +111,10 @@ export class SoundMixIndicator extends PanelMenu.Button {
                 this._mixer.setOutputMute(!output.muted);
         });
         this.menu.addMenuItem(this._outputRow);
+
+        this._devicePicker = new DevicePicker();
+        this._devicePicker.connect('device-chosen', (_picker, id) => this._mixer.setDevice(id));
+        this.menu.addMenuItem(this._devicePicker);
 
         this._outputSeparator = new PopupMenu.PopupSeparatorMenuItem();
         this.menu.addMenuItem(this._outputSeparator);
@@ -286,11 +294,24 @@ export class SoundMixIndicator extends PanelMenu.Button {
         const show = this._settings.get_boolean('show-output') && output !== null;
         this._outputRow.visible = show;
         this._outputSeparator.visible = show;
+        this._syncDevices();
         if (!output)
             return;
-        this._outputRow.setLabels(_('Output'), output.description);
         this._outputRow.setVolume(output.volume);
         this._outputRow.setMuted(output.muted);
+    }
+
+    // The list of outputs is there when there is something to choose and
+    // Audius does not do the choosing. It names the output in use, so the row
+    // above it does not say it again.
+    _syncDevices() {
+        // While the popup is closed nobody sees it: opening it calls this.
+        const devices = this.menu.isOpen && this._outputRow.visible && !this._hasAudius
+            ? this._mixer.devices : [];
+        const show = devices.length > 1;
+        this._devicePicker.setDevices(show ? devices : []);
+        this._outputRow.setLabels(_('Output'),
+            show ? '' : this._mixer.output?.description ?? '');
     }
 
     _visibleApps() {
@@ -443,13 +464,14 @@ export class SoundMixIndicator extends PanelMenu.Button {
             this._mixerButton.visible = appSystem.lookup_app(MIXER_APP_ID) !== null;
             this._soundSettingsButton.visible =
                 appSystem.lookup_app(SOUND_SETTINGS_APP_ID) !== null;
-            const hasAudius = appSystem.lookup_app(AUDIUS_APP_ID) !== null;
+            const hasAudius = this._hasAudius = appSystem.lookup_app(AUDIUS_APP_ID) !== null;
             this._audiusButton.visible = hasAudius;
             // A third button only fits in full if all of them are a bit narrower.
             if (hasAudius)
                 this._footer.add_style_class_name('soundmix-footer-full');
             else
                 this._footer.remove_style_class_name('soundmix-footer-full');
+            this._syncDevices();
             this._syncApps(true);
             this._listAdjustment.value = 0;
         } else {

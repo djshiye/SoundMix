@@ -15,6 +15,7 @@ import Shell from 'gi://Shell';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 const TARGET = 'soundmix@djshiye.github.io';
 const BUS_NAME = 'io.github.djshiye.SoundMix';
@@ -219,6 +220,15 @@ class Driver {
             await this.keys('Escape');
         await until(() => !this.indicator.menu.isOpen, 2000);
         await sleep(300);
+    }
+
+    /** Switches SoundMix off and on again. */
+    async toggleExtension() {
+        Main.extensionManager.disableExtension(TARGET);
+        await sleep(400);
+        Main.extensionManager.enableExtension(TARGET);
+        await until(() => !!this.indicator);
+        await sleep(400);
     }
 
     // -- the stand-in engine ------------------------------------------------
@@ -905,6 +915,107 @@ async function testFocusAfterAppEnds(t) {
 
 // Audius is a separate app. With it installed the popup has a button that opens
 // it; without it nothing in the popup mentions it.
+/** Runs `pactl` with `args` and returns what it printed. */
+function pactl(...args) {
+    return new Promise((resolve, reject) => {
+        const process = Gio.Subprocess.new(['pactl', ...args], Gio.SubprocessFlags.STDOUT_PIPE);
+        process.communicate_utf8_async(null, null, (_p, result) => {
+            try {
+                resolve(process.communicate_utf8_finish(result)[1].trim());
+            } catch (e) {
+                reject(e);
+            }
+        });
+    });
+}
+
+// Choosing the output, against a real audio server.
+async function testDevicePicker(t) {
+    const picker = () => t.indicator._devicePicker;
+    const items = () => [...picker()._items.values()];
+    const names = () => items().map(item => item.label.text);
+    const item = name => items().find(candidate => candidate.label.text === name);
+    const checked = () => items().filter(candidate =>
+        candidate._ornament === PopupMenu.Ornament.CHECK).map(candidate => candidate.label.text);
+    const plug = (name, description) => pactl('load-module', 'module-null-sink',
+        `sink_name=${name}`, `sink_properties=device.description=${description}`);
+
+    await t.startEngine();
+    await pactl('set-default-sink', 'speakers');
+    await t.openPopup();
+    t.check('one output: there is nothing to choose', picker().visible, false);
+    t.check('and the output row names it', t.indicator._outputRow._subtitleLabel.text, 'Headphones');
+
+    const hdmi = await plug('hdmi', 'HDMI');
+    t.check('a second output that is plugged in brings the picker',
+        await until(() => picker().visible));
+    t.check('it says where the sound goes now', picker().label.text, 'Speakers');
+    t.check('which the row above does not repeat', t.indicator._outputRow._subtitleLabel.text, '');
+    t.check('the list starts closed', picker().menu.isOpen, false);
+    await t.screenshot('popup-outputs-closed');
+    await t.closePopup();
+
+    // The way it is for a real user: every output was there before the extension.
+    await t.toggleExtension();
+    await t.openPopup();
+    t.check('outputs from before the extension started are listed',
+        await until(() => names().sort().join() === 'HDMI,Speakers'));
+    t.check('screen reader: the picker says what it is',
+        picker().get_accessible().accessible_name, 'Sound output: Speakers');
+
+    await t.moveTo(picker());
+    await t.click();
+    t.check('a click opens the list', picker().menu.isOpen);
+    t.check('with a check mark at the output in use', checked(), ['Speakers']);
+    await t.screenshot('popup-outputs');
+    await t.moveTo(item('HDMI'));
+    await t.click();
+    t.check('a click on an output moves the sound there',
+        await until(() => picker().label.text === 'HDMI'));
+    t.check('the audio server agrees', await pactl('get-default-sink'), 'hdmi');
+    t.check('the check mark moved too', checked(), ['HDMI']);
+    t.check('the list closes and the popup stays',
+        [picker().menu.isOpen, t.indicator.menu.isOpen], [false, true]);
+    await t.closePopup();
+
+    await t.openPopup();
+    await t.keys('Down');
+    for (let i = 0; i < 4 && !picker().has_key_focus(); i++)
+        await t.keys('Down');
+    t.check('keyboard: the arrows reach the picker', picker().has_key_focus());
+    await t.keys('Return');
+    t.check('keyboard: Enter opens the list', picker().menu.isOpen);
+    for (let i = 0; i < 4 && !item('Speakers').has_key_focus(); i++)
+        await t.keys('Down');
+    await t.keys('Return');
+    t.check('keyboard: Enter on an output chooses it',
+        await until(() => picker().label.text === 'Speakers'));
+    t.check('keyboard: the audio server agrees', await pactl('get-default-sink'), 'speakers');
+    t.check('keyboard: the focus is back on the picker', picker().has_key_focus());
+
+    const long = 'A_very_long_output_name_that_no_popup_has_room_for_on_a_single_line_at_all';
+    const usb = await plug('usb', long);
+    await until(() => names().length === 3);
+    await pactl('set-default-sink', 'usb');
+    t.check('a change made elsewhere shows up', await until(() => picker().label.text === long));
+    await t.keys('Return');
+    t.check('a long name stays inside the popup',
+        picker().width <= t.indicator.menu.box.width);
+    await t.screenshot('popup-outputs-long');
+    for (let i = 0; i < 4 && !item(long).has_key_focus(); i++)
+        await t.keys('Down');
+    t.check('the keyboard is on the output that is about to go', item(long).has_key_focus());
+    await pactl('unload-module', usb);
+    t.check('an output that is unplugged leaves the open list',
+        await until(() => names().length === 2 && !names().includes(long)));
+    t.check('and the keyboard goes back to the picker', picker().has_key_focus());
+    t.check('the sound moved to one that is left', await until(() => checked().length === 1));
+
+    await pactl('unload-module', hdmi);
+    t.check('with one output left the picker goes away', await until(() => !picker().visible));
+    await t.closePopup();
+}
+
 async function testAudius(t) {
     const button = () => t.indicator._audiusButton;
     const applications = GLib.build_filenamev([GLib.get_user_data_dir(), 'applications']);
@@ -915,9 +1026,13 @@ async function testAudius(t) {
     const installed = () =>
         Shell.AppSystem.get_default().lookup_app('io.github.djshiye.Audius.desktop') !== null;
 
+    const hdmi = await pactl('load-module', 'module-null-sink', 'sink_name=hdmi',
+        'sink_properties=device.description=HDMI');
     await t.startEngine();
     await t.openPopup();
     t.check('without Audius there is no button for it', button().visible, false);
+    t.check('but there is a choice of outputs',
+        await until(() => t.indicator._devicePicker.visible));
     await t.closePopup();
 
     GLib.mkdir_with_parents(applications, 0o755);
@@ -932,6 +1047,9 @@ async function testAudius(t) {
         await until(() => installed() && others.every(lookup), 15000));
     await t.openPopup();
     t.check('with Audius installed its button is there', button().visible);
+    t.check('instead of the choice of outputs', t.indicator._devicePicker.visible, false);
+    t.check('and the output row names the output again',
+        t.indicator._outputRow._subtitleLabel.text, 'Headphones');
     const [x] = button().get_transformed_position();
     const [menuX] = t.indicator.menu.box.get_transformed_position();
     const fits = [button(), t.indicator._mixerButton, t.indicator._soundSettingsButton,
@@ -957,12 +1075,14 @@ async function testAudius(t) {
     t.check('the shell notices that Audius was removed', await until(() => !installed(), 15000));
     await t.openPopup();
     t.check('once it is removed the button is gone again', button().visible, false);
+    t.check('and the choice of outputs is back', t.indicator._devicePicker.visible);
     await t.closePopup();
+    await pactl('unload-module', hdmi);
 }
 
 const SUITES = [testPointer, testKeyboard, testTopBarIcon, testEngineStates, testLongList,
     testAccessibility, testWithoutEngine, testMicrophoneIcon, testSettings, testLifecycle, testRaces,
-    testNoOutput, testFocusAfterAppEnds, testAudius];
+    testNoOutput, testFocusAfterAppEnds, testDevicePicker, testAudius];
 
 // Disabling the extension under test makes the shell restart every extension
 // loaded after it, this one included. The checks must still run only once.

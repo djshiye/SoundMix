@@ -54,11 +54,17 @@ const MAX_METER_STREAMS = 512;
  * @property {string} description
  * @property {number} volume
  * @property {boolean} muted
+ *
+ * @typedef {object} DeviceInfo a place the sound can go, e.g. a headphone jack
+ * @property {number} id
+ * @property {string} name
+ * @property {Gio.Icon} gicon
+ * @property {boolean} active whether the sound goes there now
  */
 
 // ---------------------------------------------------------------------------
 
-// Signals: changed · output-changed
+// Signals: changed · output-changed · devices-changed
 class GvcSource extends Signals.EventEmitter {
     constructor(control) {
         super();
@@ -66,6 +72,7 @@ class GvcSource extends Signals.EventEmitter {
         this._streams = new Map(); // id → {stream, handlerIds}
         this._sink = null;
         this._sinkIds = [];
+        this._deviceIds = this._findDevices();
         this._controlIds = [
             control.connect('state-changed', () => {
                 this._reload();
@@ -74,6 +81,15 @@ class GvcSource extends Signals.EventEmitter {
             control.connect('stream-added', (_c, id) => this._add(id, true)),
             control.connect('stream-removed', (_c, id) => this._remove(id, true)),
             control.connect('default-sink-changed', () => this._trackSink()),
+            control.connect('output-added', (_c, id) => {
+                this._deviceIds.add(id);
+                this.emit('devices-changed');
+            }),
+            control.connect('output-removed', (_c, id) => {
+                this._deviceIds.delete(id);
+                this.emit('devices-changed');
+            }),
+            control.connect('active-output-update', () => this.emit('devices-changed')),
         ];
         this._reload();
         this._trackSink();
@@ -95,6 +111,41 @@ class GvcSource extends Signals.EventEmitter {
             volume: this._sink.volume / this._control.get_vol_max_norm(),
             muted: this._sink.is_muted,
         };
+    }
+
+    /** @returns {DeviceInfo[]} the same list as in GNOME's own sound menu */
+    get devices() {
+        const current = this._sink ? this._control.lookup_device_from_stream(this._sink) : null;
+        return [...this._deviceIds]
+            .map(id => this._control.lookup_output_id(id))
+            .filter(device => device !== null)
+            .map(device => ({
+                id: device.get_id(),
+                name: device.origin
+                    ? `${device.description} – ${device.origin}` : device.description ?? '',
+                gicon: device.get_gicon(),
+                active: device === current,
+            }));
+    }
+
+    setDevice(id) {
+        const device = this._control.lookup_output_id(id);
+        if (device)
+            this._control.change_output(device);
+    }
+
+    // Gvc announces devices as they come but has no call that lists them, and
+    // most were announced before the extension was switched on. Their numbers
+    // count up from 1, so a new, unused one tells how far there is to look.
+    _findDevices() {
+        const ids = new Set();
+        const end = new Gvc.MixerUIDevice().get_id();
+        for (let id = 1; id < end; id++) {
+            // Known but not available: a jack with nothing plugged in.
+            if (this._control.lookup_output_id(id)?.port_available)
+                ids.add(id);
+        }
+        return ids;
     }
 
     setAppVolume(app, volume) {
@@ -630,7 +681,7 @@ class EngineSource extends Signals.EventEmitter {
 /**
  * The one object the UI talks to.
  *
- * Signals: apps-changed · output-changed · engine-state-changed ·
+ * Signals: apps-changed · output-changed · devices-changed · engine-state-changed ·
  *          levels(Map app key→peak, output peak or null) · meter-streams-changed
  */
 export class Mixer extends Signals.EventEmitter {
@@ -650,6 +701,7 @@ export class Mixer extends Signals.EventEmitter {
             });
             source.connect('output-changed', () => this.emit('output-changed'));
         }
+        this._gvc.connect('devices-changed', () => this.emit('devices-changed'));
         this._engine.connect('levels', (_s, pairs) => this._onLevels(pairs));
         this._engine.connect('meter-streams-changed', () => this.emit('meter-streams-changed'));
         this._engine.connect('state-changed', () => {
@@ -706,6 +758,20 @@ export class Mixer extends Signals.EventEmitter {
 
     setOutputMute(muted) {
         this._outputSource.setOutputMute(muted);
+    }
+
+    /**
+     * Always from the shell's own mixer: it knows about every jack and HDMI
+     * port, also those that need the sound card to switch modes first.
+     *
+     * @returns {DeviceInfo[]}
+     */
+    get devices() {
+        return this._gvc.devices;
+    }
+
+    setDevice(id) {
+        this._gvc.setDevice(id);
     }
 
     watchLevels(enable) {
