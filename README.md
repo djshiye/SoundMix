@@ -67,7 +67,7 @@ Packages are built by GitHub Actions and signed on the maintainer's own PC. The 
 - **Follows your system.** Light, dark and high-contrast come from your GNOME theme.
 - **Choose where the sound goes.** Speakers, headphones, HDMI: when there is more than one output, the popup lists them.
 - **A full mixer window** when you want more room: a small mixing desk with one fader per app.
-- **Works with [Audius](https://github.com/djshiye/audius).** If you use it for your RME Babyface, the popup switches between headphones and speakers and sets their volume, with Audius's own quiet starts and limits. With an older Audius you get a button that opens it. Either takes the place of the list of outputs.
+- **Works with [Audius](https://github.com/djshiye/audius).** If you use it for your RME Babyface, the popup switches between headphones and speakers and sets their volume, with Audius's own quiet starts and limits. That needs Audius 1.2.0 or newer. With an older one you get a button that opens it. Either takes the place of the list of outputs.
 - **Costs nothing when idle.** The engine starts on demand, sleeps until something changes, and meters only while you are looking.
 
 <div align="center">

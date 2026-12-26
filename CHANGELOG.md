@@ -2,9 +2,9 @@
 
 What changed for the people who use SoundMix, newest first.
 
-## Unreleased
+## 0.9.1 (2026-12-26)
 
-- **"Listen on" in the popup, with Audius.** Switch your RME Babyface between headphones and speakers, and set their volume, without opening Audius. Audius keeps its quiet starts, fades and volume limits. Needs an Audius version that offers this. With an older one you keep the button.
+- **"Listen on" in the popup, with Audius.** Switch your RME Babyface between headphones and speakers, and set their volume, without opening Audius. Audius keeps its quiet starts, fades and volume limits. Needs Audius 1.2.0 or newer. With an older one you keep the button.
 
 ## 0.9.0 (2026-12-26)
 

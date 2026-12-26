@@ -21,7 +21,7 @@ body:
     attributes:
       label: Versions
       description: "Paste what this prints: `soundmixd --version; gnome-shell --version`"
-      placeholder: soundmixd 0.9.0, GNOME Shell 51.0
+      placeholder: soundmixd 0.9.1, GNOME Shell 51.0
     validations:
       required: true
   - type: input
