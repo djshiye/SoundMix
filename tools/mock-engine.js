@@ -11,6 +11,7 @@
 //   gjs -m tools/mock-engine.js --empty    # nothing is playing
 //   gjs -m tools/mock-engine.js --churn    # an app comes and one goes while a
 //                                          # client is still reading the snapshot
+//   gjs -m tools/mock-engine.js --no-output # no output device yet, as right after login
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -34,18 +35,21 @@ const IFACE = `
     <signal name="StreamChanged"><arg type="a{sv}"/></signal>
     <signal name="StreamRemoved"><arg type="u"/></signal>
     <signal name="OutputChanged"><arg type="a{sv}"/></signal>
+    <signal name="OutputsChanged"/>
     <signal name="Levels"><arg type="a(ud)"/></signal>
   </interface>
 </node>`;
 
-// Only the mock has this. The tests ask it how many clients watch levels, and
-// tell it which recording streams to list as its meters (the real engine
-// lists the ones it opened itself).
+// Only the mock has this. The tests ask it how many clients watch levels, tell
+// it which recording streams to list as its meters (the real engine lists the
+// ones it opened itself), end a stream, and plug the output in and out.
 const CONTROL_IFACE = `
 <node>
   <interface name="io.github.djshiye.SoundMix.MockControl">
     <method name="Watchers"><arg type="u" direction="out"/></method>
     <method name="SetMeterStreams"><arg type="au" direction="in"/></method>
+    <method name="EndStream"><arg type="u" direction="in"/></method>
+    <method name="PlugOutput"><arg type="b" direction="in"/></method>
   </interface>
 </node>`;
 
@@ -77,6 +81,7 @@ const TYPES = {id: 'u', volume: 'd', muted: 'b', active: 'b'};
 const pack = record => Object.fromEntries(Object.entries(record)
     .map(([key, value]) => [key, new GLib.Variant(TYPES[key] ?? 's', value)]));
 
+let outputPlugged = !ARGV.includes('--no-output');
 const churn = ARGV.includes('--churn');
 let churned = false;
 
@@ -115,6 +120,11 @@ class MockEngine {
             const added = {id: 46, app_key: 'org.gnome.Lollypop', app_name: 'Lollypop', icon_name: 'org.gnome.Lollypop', title: 'Radio', volume: 0.6, muted: false, active: true};
             streams.push(added);
             this.dbus.emit_signal('StreamAdded', new GLib.Variant('(a{sv})', [pack(added)]));
+        }
+        if (!outputPlugged) {
+            invocation.return_dbus_error('io.github.djshiye.SoundMix.Error.NotFound',
+                'there is no default output');
+            return;
         }
         invocation.return_value(new GLib.Variant('(a{sv})', [pack(output)]));
     }
@@ -186,6 +196,21 @@ const control = Gio.DBusExportedObject.wrapJSObject(CONTROL_IFACE, {
     SetMeterStreams(indexes) {
         meterStreams = indexes;
         engine.dbus.emit_property_changed('MeterStreams', new GLib.Variant('au', indexes));
+    },
+    EndStream(id) {
+        const index = streams.findIndex(s => s.id === id);
+        if (index >= 0) {
+            streams.splice(index, 1);
+            engine.dbus.emit_signal('StreamRemoved', new GLib.Variant('(u)', [id]));
+        }
+    },
+    // Like the real engine: the list of outputs changes either way, but only
+    // an output that is there has a record to send.
+    PlugOutput(plugged) {
+        outputPlugged = plugged;
+        if (plugged)
+            engine._outputChanged();
+        engine.dbus.emit_signal('OutputsChanged', null);
     },
 });
 

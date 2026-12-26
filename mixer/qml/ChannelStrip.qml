@@ -31,7 +31,7 @@ FocusScope {
     Accessible.description: qsTr("Up and Down change the volume. M mutes.")
     readonly property real value: Math.round(shown * 100)
     readonly property real from: 0
-    readonly property real to: Math.round(maximum * 100)
+    readonly property real to: Math.round(range * 100)
     readonly property real stepSize: 5
 
     // While the user is changing the volume, show their value, not the
@@ -41,6 +41,12 @@ FocusScope {
     readonly property bool _mine: fader.pressed || holdTimer.running
     readonly property real shown: _mine ? _local : volume
     onVolumeChanged: if (!_mine) _local = volume
+
+    // The scale of the fader. It stays put while the fader is held: an app that
+    // is dragged from above 100% to below it would otherwise get the shorter
+    // scale mid-drag, and the volume would leap under the pointer.
+    property real _heldMaximum: 0
+    readonly property real range: _heldMaximum > 0 ? _heldMaximum : maximum
 
     // Hold mute toggles the same way so a quick double press toggles back
     // instead of sending the same mute state twice before the echo returns.
@@ -58,7 +64,7 @@ FocusScope {
     }
 
     function request(value) {
-        _local = Math.min(Math.max(value, 0), maximum);
+        _local = Math.min(Math.max(value, 0), range);
         holdTimer.restart();
         if (!sendTimer.running) {
             strip.volumeRequested(_local);
@@ -89,7 +95,7 @@ FocusScope {
         case Qt.Key_Down: request(shown - step); break;
         case Qt.Key_PageUp: request(shown + 0.2); break;
         case Qt.Key_PageDown: request(shown - 0.2); break;
-        case Qt.Key_Home: request(maximum); break;
+        case Qt.Key_Home: request(range); break;
         case Qt.Key_End: request(0); break;
         case Qt.Key_M:
         case Qt.Key_Space:
@@ -188,7 +194,8 @@ FocusScope {
                 Layout.minimumHeight: 120
                 theme: strip.theme
                 value: strip.shown
-                maximum: strip.maximum
+                maximum: strip.range
+                onPressedChanged: strip._heldMaximum = pressed ? strip.maximum : 0
                 peak: strip.peak
                 meterVisible: strip.meterVisible
                 muted: strip.shownMuted

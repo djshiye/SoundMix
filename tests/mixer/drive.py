@@ -170,6 +170,22 @@ def xdotool(*args):
     time.sleep(0.4)
 
 
+def drag_across_100(app_name):
+    """Drags a fader on the 150% scale from above 100% to below it, in small
+    steps. Returns the app's volume after each one."""
+    x, y, width, height = box(find("slider", app_name))
+    volumes = []
+    for step in range(16):
+        where = round(x + width / 2), round(y + height * (0.40 + 0.01 * step))
+        subprocess.run(["xdotool", "mousemove", *map(str, where)], check=True)
+        if step == 0:
+            xdotool("mousedown", 1)
+        time.sleep(0.15)
+        volumes.append(streams(app_name)[0][0])
+    xdotool("mouseup", 1)
+    return volumes
+
+
 # Where, down a channel, a click lands low on its fader: the fader takes up
 # roughly the part from a third to four fifths of a channel's height.
 FADER_LOW = 0.7
@@ -295,6 +311,26 @@ def main():
     keys("End")
     check("End is 0%", streams("Celluloid"), [(0, False)])
     click_in(find("check box", "Allow up to 150%"), 0.85, 0.5)
+
+    # The keyboard goes back to the output, and two quick presses of mute,
+    # faster than the engine answers, are a mute and an unmute.
+    click_in(find("slider", "Calls"), 0.5, 0.2)
+    keys("Left")
+    check("keyboard: Left on the first app moves to the output", focused_slider()[0], "Output")
+    keys("Right")
+    subprocess.run(["xdotool", "key", "--delay", "0", "m", "m"], check=True)
+    time.sleep(0.8)
+    check("two quick presses of M leave the app as it was", streams("Calls")[0][1], False)
+
+    # The 150% switch is off, but something else set an app to 130%. Dragged
+    # below 100%, the volume must follow the pointer, not leap.
+    session.call_sync(BUS, PATH, f"{BUS}.Mixer1", "SetAppVolume",
+                      GLib.Variant("(sd)", ("rhythmbox", 1.3)), None,
+                      Gio.DBusCallFlags.NO_AUTO_START, 2000, None)
+    until(lambda: value("slider", "Rhythmbox") == 130, 3)
+    steps = drag_across_100("Rhythmbox")
+    check(f"a drag from 130% to below 100% has no leaps ({steps})",
+          steps[0] > 100 > steps[-1] and max(a - b for a, b in zip(steps, steps[1:])) <= 12, True)
 
     # Engine comes and goes
     stop("engine")

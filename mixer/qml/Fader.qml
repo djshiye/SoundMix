@@ -51,7 +51,7 @@ Item {
             anchors.bottom: parent.bottom
             height: handle.height / 2 + fader._fraction * fader._travel
             color: fader.muted ? fader.theme.mutedFill
-                 : fader.value > 1.001 ? fader.theme.danger : fader.theme.accent
+                 : fader.value > 1.001 ? fader.theme.overdrive : fader.theme.accent
             Behavior on color { ColorAnimation { duration: fader.theme.quick } }
         }
 
