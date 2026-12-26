@@ -858,7 +858,7 @@ dependencies = [
 
 [[package]]
 name = "soundmix-mixer"
-version = "0.1.3"
+version = "0.9.0"
 dependencies = [
  "cxx",
  "cxx-qt",
@@ -871,7 +871,7 @@ dependencies = [
 
 [[package]]
 name = "soundmixd"
-version = "0.1.3"
+version = "0.9.0"
 dependencies = [
  "futures-util",
  "landlock",

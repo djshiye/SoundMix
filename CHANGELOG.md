@@ -2,7 +2,9 @@
 
 What changed for the people who use SoundMix, newest first.
 
-## Unreleased
+## 0.9.0 (2026-12-26)
+
+The test version for 1.0. If nothing serious turns up in two weeks of normal use, this becomes 1.0.
 
 - **Choose where the sound goes.** With more than one output, the popup lists them: speakers, headphones, HDMI, Bluetooth.
 - **A button for Audius.** If you have [Audius](https://github.com/djshiye/audius) for your RME Babyface, the popup has a button that opens it instead of that list.
