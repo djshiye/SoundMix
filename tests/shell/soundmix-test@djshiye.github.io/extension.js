@@ -27,7 +27,7 @@ const sleep = ms => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAUL
 
 async function until(condition, timeoutMs = 5000) {
     for (let waited = 0; waited < timeoutMs; waited += 50) {
-        if (condition())
+        if (await condition())
             return true;
         await sleep(50);
     }
@@ -1081,9 +1081,237 @@ async function testAudius(t) {
     await pactl('unload-module', hdmi);
 }
 
+const AUDIUS = 'io.github.djshiye.Audius';
+
+/** Calls Audius, or its stand-in, and returns the unpacked answer. */
+function callAudius(iface, method, parameters = null) {
+    return new Promise((resolve, reject) => {
+        Gio.DBus.session.call(AUDIUS, '/io/github/djshiye/Audius', iface, method, parameters,
+            null, Gio.DBusCallFlags.NO_AUTO_START, 3000, null, (connection, result) => {
+                try {
+                    resolve(connection.call_finish(result).recursiveUnpack());
+                } catch (e) {
+                    reject(e);
+                }
+            });
+    });
+}
+
+const audiusRuns = () => new Promise(resolve => {
+    Gio.DBus.session.call('org.freedesktop.DBus', '/org/freedesktop/DBus',
+        'org.freedesktop.DBus', 'NameHasOwner', new GLib.Variant('(s)', [AUDIUS]), null,
+        Gio.DBusCallFlags.NONE, 3000, null, (connection, result) =>
+            resolve(connection.call_finish(result).deepUnpack()[0]));
+});
+
+/** Puts an Audius on this session, the way its package does. Returns how to remove it. */
+async function installAudius(command) {
+    const data = GLib.get_user_data_dir();
+    const files = {
+        [`${data}/applications/${AUDIUS}.desktop`]:
+            '[Desktop Entry]\nType=Application\nName=Audius\nExec=true\n',
+        [`${data}/dbus-1/services/${AUDIUS}.service`]:
+            `[D-BUS Service]\nName=${AUDIUS}\nExec=${command}\n`,
+    };
+    for (const [path, text] of Object.entries(files)) {
+        GLib.mkdir_with_parents(GLib.path_get_dirname(path), 0o755);
+        GLib.file_set_contents(path, text);
+    }
+    const reload = () => new Promise(resolve => Gio.DBus.session.call('org.freedesktop.DBus',
+        '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'ReloadConfig', null, null,
+        Gio.DBusCallFlags.NONE, 3000, null, resolve));
+    const installed = () => Shell.AppSystem.get_default().lookup_app(`${AUDIUS}.desktop`) !== null;
+    await reload();
+    await until(installed, 15000);
+    return async () => {
+        Object.keys(files).forEach(path => GLib.unlink(path));
+        await reload();
+        await until(() => !installed(), 15000);
+    };
+}
+
+const mockAudius = (...args) => ['/usr/bin/env', 'gjs', '-m',
+    GLib.build_filenamev([GLib.getenv('SOUNDMIX_REPO'), 'tools', 'mock-audius.js']),
+    ...args].join(' ');
+
+// Audius's presets and volumes in the popup, against the stand-in for Audius.
+async function testAudiusControls(t) {
+    const picker = () => t.indicator._presetPicker;
+    const row = name => t.indicator._audiusRows.get(name);
+    const level = name => row(name)._percentLabel.text;
+    const note = name => row(name)._subtitleLabel.text;
+    const control = (method, parameters) =>
+        callAudius(`${AUDIUS}.MockControl`, method, parameters);
+    const calls = async () => (await control('Calls'))[0];
+    const knob = name => control('TurnKnob', new GLib.Variant('(s)', [name]));
+    const choose = async name => {
+        await t.moveTo(picker());
+        await t.click();
+        await t.moveTo([...picker()._items.values()].find(item => item.label.text === name));
+        await t.click();
+    };
+
+    await t.startEngine();
+    const remove = await installAudius(mockAudius());
+    t.check('Audius is not started before the popup opens', await audiusRuns(), false);
+    await t.openPopup();
+    t.check('opening the popup starts it and shows its presets',
+        await until(() => picker().visible));
+    t.check('the preset in use is named', picker().label.text, 'Headphones + Mic');
+    t.check('screen reader: the presets say what they are',
+        picker().get_accessible().accessible_name, 'Listen on: Headphones + Mic');
+    t.check('the headphones are on: they have a volume', [row('phones').visible, level('phones')],
+        [true, '−20 dB']);
+    t.check('the speakers are off: they have none', row('speakers').visible, false);
+    t.check('the button that opens Audius stays', t.indicator._audiusButton.visible);
+    t.check('opening the popup asked Audius for nothing', await calls(), []);
+    t.check('the sliders line up with the others',
+        Math.round(row('phones')._slider.width), Math.round(t.indicator._outputRow._slider.width));
+    await t.screenshot('popup-audius-controls');
+
+    await choose('Speakers');
+    t.check('a click on a preset is passed on', await calls(), ['SetPreset speakers']);
+    t.check('the popup follows: speakers on, headphones off',
+        await until(() => row('speakers').visible && !row('phones').visible));
+    t.check('at the quiet start that Audius chose', level('speakers'), '−40 dB');
+
+    // Dragging a certain volume: heard at once, and it ends where it was let go.
+    // The highest volume allowed is −10 dB, so the middle is −40 and 75% is −25.
+    await t.moveTo(row('speakers')._slider, 0.5);
+    t.pressButton();
+    await sleep(100);
+    await t.moveTo(row('speakers')._slider, 0.75);
+    const during = await calls();
+    t.releaseButton();
+    await sleep(300);
+    t.check('a drag is heard while it lasts', during.length > 0 &&
+        during.every(call => call.endsWith(' false')));
+    const [last] = (await calls()).slice(-1);
+    const db = Number(last?.split(' ')[2]);
+    t.check(`and ends at the level it was let go at (${db})`, Math.abs(db + 25) <= 2);
+    t.check('the popup says so', level('speakers'), `−${Math.abs(db)} dB`);
+
+    await t.moveTo(row('speakers'), 0.5, 0.2);
+    await t.wheel('DOWN', 5);
+    t.check('five steps of the wheel are one call', (await calls()).length, 1);
+
+    // The knob was turned.
+    await choose('Headphones + Mic');
+    await until(() => row('phones').visible);
+    await calls();
+    await sleep(1100);
+    await knob('phones');
+    t.check('an uncertain volume is not shown as if it were known',
+        await until(() => level('phones') === '?'));
+    t.check('but what Audius set last is', note('phones'), 'Last set: −20 dB');
+    t.check('screen reader: it says so too', row('phones').get_accessible().accessible_name,
+        'Headphones, Last set: −20 dB');
+    await t.screenshot('popup-audius-uncertain');
+    await t.moveTo(row('phones'), 0.5, 0.2);
+    await t.wheel('UP', 3);
+    t.check('the wheel alone does not set it', await calls(), []);
+    t.check('it asks for Enter first', note('phones'), 'Press Enter to set');
+    row('phones').grab_key_focus();
+    await t.keys(t.lessKey, t.lessKey, t.lessKey);
+    t.check('and neither do the arrow keys', await calls(), []);
+    const picked = level('phones');
+    await t.keys('Return');
+    const entered = await calls();
+    t.check('Enter sets it, faded in from quiet', entered.length === 1 &&
+        entered[0].endsWith(' true') && picked === `−${Math.abs(Number(entered[0].split(' ')[2]))} dB`);
+    await sleep(1100);
+    t.check('and then it is certain', [level('phones'), note('phones')], [picked, '']);
+
+    await knob('phones');
+    await until(() => level('phones') === '?');
+    await t.moveTo(row('phones')._slider, 0.3);
+    t.pressButton();
+    await sleep(100);
+    await t.moveTo(row('phones')._slider, 0.5);
+    t.check('a drag from an uncertain volume waits until it ends', await calls(), []);
+    t.releaseButton();
+    await sleep(300);
+    t.check('and is then one call, faded in from quiet',
+        (await calls()).map(call => call.endsWith(' true')), [true]);
+
+    // An idle Audius leaves. The popup stays as it is and starts it when needed.
+    await control('Leave');
+    await until(async () => !await audiusRuns());
+    await sleep(500);
+    t.check('Audius left: its controls stay', [picker().visible, row('phones').visible], [true, true]);
+    t.check('and nothing starts it again by itself', await audiusRuns(), false);
+    await choose('Speakers');
+    t.check('the next click starts it and does what was asked',
+        await until(() => row('speakers').visible));
+    t.check('once', await calls(), ['SetPreset speakers']);
+    await t.closePopup();
+    await control('Leave');
+    await remove();
+
+    for (const [what, option] of [['no Babyface', '--disconnected'], ['another version', '--api=2']]) {
+        const removeThis = await installAudius(mockAudius(option));
+        await t.openPopup();
+        await until(audiusRuns);
+        await sleep(300);
+        t.check(`${what}: only the button is there`,
+            [t.indicator._audiusButton.visible, picker().visible, row('phones').visible],
+            [true, false, false]);
+        await t.closePopup();
+        await control('Leave');
+        await removeThis();
+    }
+    await t.openPopup();
+    t.check('without Audius nothing of it is left',
+        [t.indicator._audiusButton.visible, picker().visible], [false, false]);
+    await t.closePopup();
+}
+
+// The same controls against the real Audius with its demo Babyface. Runs only when
+// asked for: SOUNDMIX_TEST_AUDIUS=/path/to/audius-run SOUNDMIX_TEST_ONLY=testRealAudius
+async function testRealAudius(t) {
+    const picker = () => t.indicator._presetPicker;
+    const row = name => t.indicator._audiusRows.get(name);
+    const read = async name => (await callAudius('org.freedesktop.DBus.Properties', 'Get',
+        new GLib.Variant('(ss)', [`${AUDIUS}.Listen1`, name])))[0];
+    const choose = async name => {
+        await t.moveTo(picker());
+        await t.click();
+        await t.moveTo([...picker()._items.values()].find(item => item.label.text === name));
+        await t.click();
+    };
+    await t.startEngine();
+    const remove = await installAudius(
+        `${GLib.getenv('SOUNDMIX_TEST_AUDIUS')} --demo --gapplication-service`);
+    await t.openPopup();
+    t.check('real Audius: its presets are there', await until(() => picker().visible, 10000));
+    const before = await read('Preset');
+    t.check('real Audius: opening the popup changed nothing', before, t.indicator._audius.state.preset);
+
+    await choose('Speakers');
+    t.check('real Audius: it switched', await until(async () => await read('Preset') === 'speakers'));
+    t.check('real Audius: the popup followed',
+        await until(() => row('speakers').visible && !row('phones').visible));
+    await choose('Headphones + Mic');
+    await until(() => row('phones').visible);
+    t.lines.push(`# headphones: ${JSON.stringify((await read('Outputs')).phones)}`);
+    await t.screenshot('popup-real-audius');
+    await t.moveTo(row('phones')._slider, 0.3);
+    t.pressButton();
+    await sleep(100);
+    await t.moveTo(row('phones')._slider, 0.5);
+    t.releaseButton();
+    await sleep(1500);
+    const {volume, certain} = (await read('Outputs')).phones;
+    t.check(`real Audius: a drag set the volume (${volume} dB)`,
+        certain && `−${Math.abs(Math.round(volume))} dB` === row('phones')._percentLabel.text);
+    await t.closePopup();
+    await remove();
+}
+
 const SUITES = [testPointer, testKeyboard, testTopBarIcon, testEngineStates, testLongList,
     testAccessibility, testWithoutEngine, testMicrophoneIcon, testSettings, testLifecycle, testRaces,
-    testNoOutput, testFocusAfterAppEnds, testDevicePicker, testAudius];
+    testNoOutput, testFocusAfterAppEnds, testDevicePicker, testAudius,
+    testAudiusControls];
 
 // Disabling the extension under test makes the shell restart every extension
 // loaded after it, this one included. The checks must still run only once.
@@ -1128,6 +1356,8 @@ export default class SoundMixTestDriver extends Extension {
                 suites = [takeShots];
             else if (only === 'testIntegration')
                 suites = [testIntegration];
+            else if (only === 'testRealAudius')
+                suites = [testRealAudius];
             for (const suite of suites) {
                 try {
                     await suite(t);
