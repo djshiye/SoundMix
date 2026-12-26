@@ -60,6 +60,11 @@
     border-radius: 99px;
 }
 
+/* As wide as the mute button that Audius's rows don't have. */
+.soundmix-no-mute {
+    width: 28px;
+}
+
 .soundmix-meter {
     height: 3px;
     /* Lines the meter up with the slider's track. */

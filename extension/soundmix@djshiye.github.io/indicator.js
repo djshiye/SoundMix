@@ -15,16 +15,26 @@ import {ensureActorVisibleInScrollView} from 'resource:///org/gnome/shell/misc/a
 import {EngineState, MAX_VOLUME} from './backend.js';
 import {addMiddleClickHandler, addScrollHandler, verticalBox} from './input.js';
 import {AppLookup} from './appLookup.js';
-import {DevicePicker} from './devicePicker.js';
+import {Audius, OUTPUTS, PRESETS} from './audius.js';
+import {AudiusRow} from './audiusRow.js';
+import {ChoicePicker} from './choicePicker.js';
 import {VolumeRow, volumeIconName} from './volumeRow.js';
 
 const MIXER_APP_ID = 'io.github.djshiye.SoundMix.desktop';
 const SOUND_SETTINGS_APP_ID = 'gnome-sound-panel.desktop';
-// Control panel for the RME Babyface: it switches that between headphones and
-// speakers. People who have it installed get a button for it, and everybody
-// else gets SoundMix's own list of outputs.
+// Control panel for the RME Babyface. People who have it installed get its
+// headphones and speakers in the popup (audius.js) and a button that opens it.
+// Everybody else gets SoundMix's own list of outputs.
 const AUDIUS_APP_ID = 'io.github.djshiye.Audius.desktop';
 const SCROLL_STEP = 0.05;
+
+// Audius's listening presets: name and icon.
+const presetLook = preset => ({
+    phones_mic: [_('Headphones + Mic'), 'audio-headset-symbolic'],
+    speakers_mic: [_('Speakers + Mic'), 'audio-input-microphone-symbolic'],
+    speakers: [_('Speakers'), 'audio-speakers-symbolic'],
+    both: [_('Headphones and Speakers'), 'audio-card-symbolic'],
+})[preset];
 
 function subtitleFor(app) {
     if (app.titles.length === 1)
@@ -49,6 +59,8 @@ export class SoundMixIndicator extends PanelMenu.Button {
         this._settings = settings;
         this._rows = new Map(); // app key → VolumeRow
         this._hasAudius = false;
+        this._audius = new Audius();
+        this._audius.connect('changed', () => this._syncAudius());
         this._lookup = new AppLookup();
 
         this._gicon = Gio.icon_new_for_string(
@@ -87,6 +99,7 @@ export class SoundMixIndicator extends PanelMenu.Button {
         this._mixerIds = [];
         this._settings.disconnect(this._settingsId);
         this._lookup.destroy();
+        this._audius.destroy();
         this._rows.clear();
         super.destroy();
     }
@@ -112,9 +125,24 @@ export class SoundMixIndicator extends PanelMenu.Button {
         });
         this.menu.addMenuItem(this._outputRow);
 
-        this._devicePicker = new DevicePicker();
-        this._devicePicker.connect('device-chosen', (_picker, id) => this._mixer.setDevice(id));
+        this._devicePicker = new ChoicePicker(_('Sound output'), _('Choose an output'));
+        this._devicePicker.connect('chosen',
+            (_picker, id) => this._mixer.setDevice(Number(id)));
         this.menu.addMenuItem(this._devicePicker);
+
+        this._presetPicker = new ChoicePicker(_('Listen on'), _('Custom mix'));
+        this._presetPicker.connect('chosen', (_picker, preset) => this._audius.setPreset(preset));
+        this.menu.addMenuItem(this._presetPicker);
+        this._audiusRows = new Map([
+            ['phones', new AudiusRow(_('Headphones'), 'audio-headphones-symbolic')],
+            ['speakers', new AudiusRow(_('Speakers'), 'audio-speakers-symbolic')],
+        ]);
+        for (const [name, row] of this._audiusRows) {
+            row.connect('level-chosen', (_row, db, deliberate) =>
+                this._audius.setVolume(name, db, deliberate));
+            this.menu.addMenuItem(row);
+        }
+        this._syncAudius();
 
         this._outputSeparator = new PopupMenu.PopupSeparatorMenuItem();
         this.menu.addMenuItem(this._outputSeparator);
@@ -295,6 +323,7 @@ export class SoundMixIndicator extends PanelMenu.Button {
         this._outputRow.visible = show;
         this._outputSeparator.visible = show;
         this._syncDevices();
+        this._syncAudius();
         if (!output)
             return;
         this._outputRow.setVolume(output.volume);
@@ -309,9 +338,36 @@ export class SoundMixIndicator extends PanelMenu.Button {
         const devices = this.menu.isOpen && this._outputRow.visible && !this._hasAudius
             ? this._mixer.devices : [];
         const show = devices.length > 1;
-        this._devicePicker.setDevices(show ? devices : []);
+        this._devicePicker.setChoices(show
+            ? devices.map(device => ({...device, id: `${device.id}`})) : []);
         this._outputRow.setLabels(_('Output'),
             show ? '' : this._mixer.output?.description ?? '');
+    }
+
+    // What Audius offers: which of the Babyface's outputs to listen on, and the
+    // volume of those that are on.
+    _syncAudius() {
+        const state = this._hasAudius && this._outputRow.visible ? this._audius.state : null;
+        this._presetPicker.setChoices(state ? PRESETS.map(preset => {
+            const [name, iconName] = presetLook(preset);
+            return {
+                id: preset,
+                name,
+                gicon: new Gio.ThemedIcon({name: iconName}),
+                active: preset === state.preset,
+            };
+        }) : []);
+        for (const name of OUTPUTS) {
+            const row = this._audiusRows.get(name);
+            const output = state?.outputs[name];
+            const show = output?.on === true;
+            // Switched off while the keyboard was on it.
+            if (!show && row.has_key_focus())
+                (state ? this._presetPicker : this._outputRow).grab_key_focus();
+            row.visible = show;
+            if (show)
+                row.setOutput(output);
+        }
     }
 
     _visibleApps() {
@@ -472,9 +528,13 @@ export class SoundMixIndicator extends PanelMenu.Button {
             else
                 this._footer.remove_style_class_name('soundmix-footer-full');
             this._syncDevices();
+            this._syncAudius();
+            if (hasAudius)
+                this._audius.start();
             this._syncApps(true);
             this._listAdjustment.value = 0;
         } else {
+            this._audiusRows.forEach(row => row.reset());
             this._hintItem.visible = false;
         }
         this._syncLevelWatch();
